@@ -1,5 +1,6 @@
 import re
 import sys
+from pathlib import Path
 
 def verify_email(email: str) -> bool:
     """
@@ -32,3 +33,14 @@ def verify_name(name: str) -> bool:
         return True
     else:
         return False
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+
+def load_prompt(prompt_name: str, **kwargs) -> str:
+
+    prompt_path = PROMPT_DIR / f"{prompt_name}.txt"
+
+    with open(prompt_path, "r", encoding="utf-8") as file:
+        prompt_template = file.read()
+
+    return prompt_template.format(**kwargs)

@@ -70,8 +70,10 @@ def send_email(to_email, subject, body):
 
 if __name__ == "__main__":
 
-    send_email(
-        to_email="atishayj288@gmail.com",
-        subject="Testing Gmail API",
-        body="Hello! This email was sent using Python and Gmail API."
-    )
+    # send_email(
+    #     to_email="atishayj288@gmail.com",
+    #     subject="Testing Gmail API",
+    #     body="Hello! This email was sent using Python and Gmail API."
+    # )
+
+    authenticate_gmail()
