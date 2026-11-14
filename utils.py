@@ -1,6 +1,8 @@
 import re
 import sys
 from pathlib import Path
+import base64
+import mimetypes
 
 def verify_email(email: str) -> bool:
     """
@@ -44,3 +46,25 @@ def load_prompt(prompt_name: str, **kwargs) -> str:
         prompt_template = file.read()
 
     return prompt_template.format(**kwargs)
+
+
+def image_encoder(image_path):
+    if image_path:
+        image_path = Path(image_path)
+
+        if not image_path.is_file():
+            raise FileNotFoundError(f"Image not found: {image_path}")
+
+        mime_type, _ = mimetypes.guess_type(image_path)
+
+        if mime_type not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            raise ValueError("Unsupported image format.")
+
+        with open(image_path, "rb") as image_file:
+            encoded_image = base64.b64encode(
+                image_file.read()
+            ).decode("utf-8")
+
+        image_data_url = f"data:{mime_type};base64,{encoded_image}"
+
+    return image_data_url

@@ -3,6 +3,7 @@ import json
 from dotenv import load_dotenv
 from typing import Annotated, List, Dict, Any, TypedDict
 import re
+from pathlib import Path
 
 from azure.identity import DefaultAzureCredential
 from azure.ai.projects import AIProjectClient
@@ -10,9 +11,9 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.graph.message import add_messages
 from langchain_core.messages import HumanMessage, AIMessage
-from llm import invoke_llm, invoke_reasoner, solution_model
+from llm import invoke_llm, invoke_reasoner, solution_model, image_analyser
 from mail import send_email
-from utils import verify_email, verify_name, load_prompt
+from utils import verify_email, verify_name, load_prompt, image_encoder
 from knowledge_base.rag import search_documents
 
 load_dotenv()
@@ -30,6 +31,7 @@ class State(TypedDict):
 
     # Customer-visible conversation
     messages: Annotated[list, add_messages]
+    artifacts: list
 
     # Internal agent context
     context: list
@@ -54,6 +56,14 @@ class State(TypedDict):
 
     # Internal LLM and tool interaction history
     agent_messages: Annotated[list, add_messages]
+
+    # Diagnostic information
+    collected_information: dict
+    unavailable_information: list
+    asked_questions: list
+
+    # Customer interaction
+    customer_effort: str
 
 def get_customer_info(state: State) -> dict:
     if state.get("name") and state.get("email"):
@@ -88,7 +98,11 @@ def get_customer_input(state: State) -> dict:
         print("Query is too long. Maximum 500 characters.")
         query = input("Please enter your query: ").strip()
 
-    return {
+    image_path = input(
+        "Please attach a Screenshot path if any (optional): "
+    ).strip()
+
+    updates = {
         "messages": [HumanMessage(content=query)],
         "context": state.get("context", []) + [
             {
@@ -97,6 +111,26 @@ def get_customer_input(state: State) -> dict:
             }
         ]
     }
+
+    if image_path:
+        image_path = Path(image_path)
+
+        if not image_path.is_file():
+            print("Invalid image path.")
+            return get_customer_input(state)
+
+        encoded_image = image_encoder(image_path)
+        analysed_image = image_analyser(encoded_image)
+        updates["context"] = updates["context"] + [
+            {
+                "agent": "image_analyser",
+                "type": "image_analysis",
+                "message": "Analysis of the screenshot provided by the user" + analysed_image
+            }
+        ]
+        updates["artifacts"] = state.get("artifacts", []) + [encoded_image]
+
+    return updates
 
 def intent_classifier(state: State) -> dict:
 
@@ -127,8 +161,8 @@ def intent_classifier(state: State) -> dict:
         "reasoning": "The customer is reporting a failed payment."
     }}
     """
-
     response = invoke_llm(prompt)
+
     result = json.loads(response)
 
     valid_intents = {
@@ -187,11 +221,27 @@ def router(state: State) -> str:
 
 def general_inquiry_handler(state: State) -> dict:
     print("Handling general inquiry...")
-    retrieve_context = search_documents(state['messages'][-1].content)
-    prompt = f"Customer Name: {state['name']}\nCustomer Query: {state['messages'][-1].content}\nContext: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in the company's internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for the company's products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
+
+    query = state["messages"][-1].content
+    context = state.get("context", [])
+
+    retrieve_context = search_documents.invoke({
+        "query": query
+    })
+    prompt = f"Customer Name: {state['name']}\nCustomer Conversation context: {context}\nLatest Customer Query: {query}\nRetrieved Company Documentation: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in the company's internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for the company's products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
+
     response = invoke_llm(prompt)
+
     print(f"Assistant: {response}")
-    return {"messages": [AIMessage(content=response)]}
+    return {
+        "messages": [AIMessage(content=response)],
+        "context": context + [
+            {
+                "agent": "general_inquiry_handler",
+                "message": response
+            }
+        ]
+    }
 
 def reasoner(state: State) -> dict:
     print("reasoning...")
@@ -202,6 +252,7 @@ def reasoner(state: State) -> dict:
         intent=state["intent"],
         context=state.get("context", [])
     )
+
     response = invoke_reasoner(prompt)
 
     # Handle either a string or an AIMessage response
@@ -399,15 +450,39 @@ def wait_for_customer(state: State) -> dict:
         print("Response cannot be more than 500 characters.")
         query = input("\nPlease enter your response: ").strip()
 
-    return {
+    image_path = input(
+        "Please attach a Screenshot path if any (optional): "
+    ).strip()
+
+    updates = {
         "messages": [HumanMessage(content=query)],
         "context": state.get("context", []) + [
             {
                 "agent": "customer",
-                "query": query
+                "message": query
             }
         ]
     }
+
+    if image_path:
+        image_path = Path(image_path)
+
+        if not image_path.is_file():
+            print("Invalid image path.")
+            return get_customer_input(state)
+
+        encoded_image = image_encoder(image_path)
+        analysed_image = image_analyser(encoded_image)
+        updates["context"] = updates["context"] + [
+            {
+                "agent": "image_analyser",
+                "type": "image_analysis",
+                "message": "Analysis of the screenshot provided by the user" + analysed_image
+            }
+        ]
+        updates["artifacts"] = state.get("artifacts", []) + [encoded_image]
+
+    return updates
 
 def reasoner_route(state: State) -> str:
     if state.get("escalation"):
