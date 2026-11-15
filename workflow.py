@@ -250,7 +250,11 @@ def reasoner(state: State) -> dict:
         "reasoner_prompt",
         name=state["name"],
         intent=state["intent"],
-        context=state.get("context", [])
+        context=state.get("context", []),
+        collected_information=state.get("collected_information", {}),
+        unavailable_information=state.get("unavailable_information", []),
+        asked_questions=state.get("asked_questions", []),
+        customer_effort=state.get("customer_effort", "moderate")
     )
 
     response = invoke_reasoner(prompt)
@@ -267,6 +271,9 @@ def reasoner(state: State) -> dict:
     escalation = result["escalation"]
     customer_satisfaction = result["customer_satisfaction"]
     resolution_status = result["resolution_status"]
+    collected_information = result["collected_information"]
+    unavailable_information = result["unavailable_information"]
+    customer_effort = result["customer_effort"]
 
     # Validate the response
     if not isinstance(severity, int) or severity not in range(1, 6):
@@ -288,6 +295,15 @@ def reasoner(state: State) -> dict:
     }:
         raise ValueError("Invalid resolution status.")
 
+    if not isinstance(collected_information, dict):
+        raise ValueError("Collected information must be a dictionary.")
+
+    if not isinstance(unavailable_information, list):
+        raise ValueError("Unavailable information must be a list.")
+
+    if customer_effort not in {"low", "moderate", "high"}:
+        raise ValueError("Invalid customer effort value.")
+
     return {
         "severity": severity,
         "gaps": gaps,
@@ -295,6 +311,9 @@ def reasoner(state: State) -> dict:
         "escalation": escalation,
         "customer_satisfaction": customer_satisfaction,
         "resolution_status": resolution_status,
+        "collected_information": collected_information,
+        "unavailable_information": unavailable_information,
+        "customer_effort": customer_effort,
 
         "context": state.get("context", []) + [
             {
@@ -316,7 +335,11 @@ def followup(state: State) -> dict:
         "followup_prompt",
         context=state.get("context", []),
         severity=state["severity"],
-        gaps=state["gaps"],
+        gaps=state.get("gaps", []),
+        collected_information=state.get("collected_information", {}),
+        unavailable_information=state.get("unavailable_information", []),
+        asked_questions=state.get("asked_questions", []),
+        customer_effort=state.get("customer_effort", "moderate"),
         customer_satisfaction=state["customer_satisfaction"],
         resolution_status=state["resolution_status"],
         escalation=state["escalation"]
@@ -342,6 +365,17 @@ def followup(state: State) -> dict:
     if action not in valid_actions:
         raise ValueError(f"Invalid follow-up action: {action}")
 
+    if not isinstance(message, str):
+        raise ValueError("Follow-up message must be a string.")
+
+    if action == "ask_followup" and not message.strip():
+        raise ValueError("Follow-up message cannot be empty.")
+
+    if action != "ask_followup" and message.strip():
+        raise ValueError(
+            f"Message must be empty when action is '{action}'."
+        )
+
     update = {
         "action": action,
         "context": state.get("context", []) + [
@@ -353,12 +387,14 @@ def followup(state: State) -> dict:
         ]
     }
 
-    # Only ask_followup produces a customer-facing message here.
     if action == "ask_followup":
-        if not message.strip():
-            raise ValueError("Follow-up message cannot be empty.")
 
         update["messages"] = [AIMessage(content=message)]
+
+        update["asked_questions"] = (
+            state.get("asked_questions", []) + [message]
+        )
+
         print(f"Assistant: {message}")
 
     return update
@@ -387,6 +423,8 @@ def solution_builder(state: State) -> dict:
 
     if agent_messages and agent_messages[-1].type == "tool":
         messages = agent_messages
+        new_messages = []
+
     else:
         query = state["messages"][-1].content
 
@@ -395,19 +433,26 @@ def solution_builder(state: State) -> dict:
             name=state["name"],
             intent=state["intent"],
             query=query,
-            context=state.get("context", [])
+            context=state.get("context", []),
+            collected_information=state.get("collected_information", {}),
+            unavailable_information=state.get("unavailable_information", []),
+            asked_questions=state.get("asked_questions", []),
+            gaps=state.get("gaps", []),
+            severity=state.get("severity", 1),
+            customer_effort=state.get("customer_effort", "moderate")
         )
 
-        messages = agent_messages + [
-            HumanMessage(content=prompt)
-        ]
+        human_message = HumanMessage(content=prompt)
+
+        messages = agent_messages + [human_message]
+        new_messages = [human_message]
 
     response = solution_llm.invoke(messages)
-    print(f"Assistant: {response.content}")
 
     return {
-        "agent_messages": [response]
+        "agent_messages": new_messages + [response]
     }
+
 def solution_router(state:State) -> str:
     last_message = state["agent_messages"][-1]
 
@@ -416,7 +461,27 @@ def solution_router(state:State) -> str:
     return "solution_complete"
 
 def solution_complete(state: State) -> dict:
-    response = state["agent_messages"][-1].content
+    content = state["agent_messages"][-1].content
+    if isinstance(content, str):
+        response = content
+
+    elif isinstance(content, list):
+        response = "\n".join(
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        )
+
+    else:
+        raise ValueError("Unexpected solution response format.")
+
+    if not response.strip():
+        raise ValueError("Solution Builder returned an empty response.")
+
+    print(f"Assistant: {response}")
+
     return {
         "solution": response,
         "messages": [
