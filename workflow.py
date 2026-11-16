@@ -11,10 +11,10 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.graph.message import add_messages
 from langchain_core.messages import HumanMessage, AIMessage
-from llm import invoke_llm, invoke_reasoner, solution_model, image_analyser
-from mail import send_email
-from utils import verify_email, verify_name, load_prompt, image_encoder
-from knowledge_base.rag import search_documents
+from .llm import invoke_llm, invoke_reasoner, solution_model, image_analyser
+from .mail import send_email
+from .utils import verify_email, verify_name, load_prompt, image_encoder
+from .knowledge_base.rag import search_documents
 
 load_dotenv()
 
@@ -276,7 +276,7 @@ def reasoner(state: State) -> dict:
     customer_effort = result["customer_effort"]
 
     # Validate the response
-    if not isinstance(severity, int) or severity not in range(1, 6):
+    if type(severity) is not int or severity not in range(1, 6):
         raise ValueError("Invalid severity returned by reasoner.")
 
     if not isinstance(gaps, list):

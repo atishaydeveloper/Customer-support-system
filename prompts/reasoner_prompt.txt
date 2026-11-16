@@ -61,6 +61,27 @@ D. Information Gaps:
 - Do not request optional information unless it provides meaningful diagnostic value.
 - Return an empty list if sufficient information exists to proceed.
 
+### Contradiction vs. Explicit Correction
+
+Distinguish between an explicit correction and contradictory information.
+
+1. Explicit Correction:
+   If the customer clearly indicates that an earlier statement was
+   incorrect, update the previously collected information.
+
+2. Contradictory Information:
+   If the customer provides information that conflicts with an earlier
+   statement without explicitly correcting it:
+   - Preserve both statements.
+   - Do not automatically prioritize the latest statement.
+   - Identify the inconsistency as a diagnostic gap.
+   - Ask the customer to clarify.
+   - Set resolution_status to "unclear" when the contradiction
+     prevents a reliable assessment.
+
+Never interpret recency alone as proof that earlier information
+was incorrect.
+
 **3. Customer Effort Assessment**
 
 Evaluate the customer's willingness to continue providing information.

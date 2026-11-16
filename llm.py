@@ -5,7 +5,7 @@ from langchain_openai import ChatOpenAI
 from azure.identity import DefaultAzureCredential, get_bearer_token_provider
 from azure.ai.projects import AIProjectClient
 from langchain_openai import AzureChatOpenAI
-from utils import image_encoder
+from .utils import image_encoder
 
 
 load_dotenv()
