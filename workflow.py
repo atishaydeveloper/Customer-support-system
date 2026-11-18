@@ -352,6 +352,12 @@ def followup(state: State) -> dict:
 
     result = json.loads(response)
 
+    if not isinstance(result, dict):
+        raise ValueError("Follow-up response must be a JSON object.")
+
+    if "action" not in result or "message" not in result:
+        raise ValueError("Follow-up response must contain action and message.")
+
     action = result["action"]
     message = result["message"]
 
