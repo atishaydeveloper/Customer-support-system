@@ -77,6 +77,42 @@ def invoke_reasoner(prompt, image_path=None):
 
     return response.output_text
 
+def invoke_structured_llm(prompt, output_model):
+
+    response = openai_client.responses.parse(
+        model="gpt-5-mini-1",
+
+        instructions=(
+            "You are an evidence assessment component "
+            "for Crackers customer support. "
+            "Follow the provided assessment instructions strictly. "
+            "Return only the structured output matching the supplied schema."
+        ),
+
+        input=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": prompt
+                    }
+                ]
+            }
+        ],
+
+        text_format=output_model
+    )
+
+    result = response.output_parsed
+
+    if result is None:
+        raise ValueError(
+            "LLM failed to produce a valid structured response."
+        )
+
+    return result
+
 def image_analyser(encoded_image):
     prompt="You have been provided with the customer's screenshot of the issue that they are facing. you are required to generate description and analysis of the image to help the other agents provide this additional necessary context. keep the output detailed and without missing any important detail that is easy to interpret by the agents in the flow. The description should only consist of things that will actually help the agents in derving the conclusion."
     response = invoke_llm(prompt, encoded_image)

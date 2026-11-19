@@ -104,8 +104,8 @@ def search_chunks(query: str, top_k: int = 5) -> list:
 
     return documents
 
-@tool
-def search_documents(query: str, top_k: int = 3) -> str:
+@tool(response_format="content_and_artifact")
+def search_documents(query: str, top_k: int = 3) -> tuple[str, list]:
     """
     Search the customer support knowledge base using hybrid search
     and semantic reranking.
@@ -119,11 +119,11 @@ def search_documents(query: str, top_k: int = 3) -> str:
     """
 
     try:
-
+        top_k = max(1, min(top_k, 5))
         documents = search_chunks(query, top_k)
 
         if not documents:
-            return "No relevant documents found."
+            return "No relevant documents found.", []
 
         formatted_documents = []
 
@@ -142,10 +142,12 @@ def search_documents(query: str, top_k: int = 3) -> str:
                 """
             )
 
-        return "\n\n---\n\n".join(formatted_documents)
+        content = "\n\n---\n\n".join(formatted_documents)
+
+        return content, documents
 
     except Exception as e:
-        return f"Knowledge base search failed: {str(e)}"
+        raise
 
 
 if __name__ == "__main__":

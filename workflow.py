@@ -3,6 +3,8 @@ import json
 from dotenv import load_dotenv
 from typing import Annotated, List, Dict, Any, TypedDict
 import re
+from dataclasses import asdict
+from enum import Enum
 from pathlib import Path
 
 from azure.identity import DefaultAzureCredential
@@ -11,10 +13,13 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.graph.message import add_messages
 from langchain_core.messages import HumanMessage, AIMessage
-from .llm import invoke_llm, invoke_reasoner, solution_model, image_analyser
+from .llm import invoke_llm, invoke_reasoner, solution_model, image_analyser, invoke_structured_llm
 from .mail import send_email
 from .utils import verify_email, verify_name, load_prompt, image_encoder
 from .knowledge_base.rag import search_documents
+from .retrieval.evidence import main as retrieve_evidence_sheet, EvidenceSheet, apply_curator_assessment
+from customer_support.schemas.solution_curator import SolutionCuratorOutput
+from customer_support.schemas.retrieval_query import RetrievalQueryOutput
 
 load_dotenv()
 
@@ -51,11 +56,11 @@ class State(TypedDict):
     # Follow-up output
     action: str
 
-    # Solution Builder output
-    solution: str
+    # vector search query
+    search_query: str
 
-    # Internal LLM and tool interaction history
-    agent_messages: Annotated[list, add_messages]
+    # Solution Curator output
+    evidence_sheet: EvidenceSheet
 
     # Diagnostic information
     collected_information: dict
@@ -128,7 +133,7 @@ def get_customer_input(state: State) -> dict:
                 "message": "Analysis of the screenshot provided by the user" + analysed_image
             }
         ]
-        updates["artifacts"] = state.get("artifacts", []) + [encoded_image]
+        # updates["artifacts"] = state.get("artifacts", []) + [encoded_image]
 
     return updates
 
@@ -413,7 +418,7 @@ def followup_router(state: State) -> str:
         return "wait_for_customer"
 
     if action == "proceed":
-        return "solution_builder"
+        return "retrieval_query_generator"
 
     if action == "escalate":
         return escalation_router(state)
@@ -423,71 +428,484 @@ def followup_router(state: State) -> str:
 
     raise ValueError(f"Unexpected action: {action}")
 
-def solution_builder(state: State) -> dict:
+def serialize_messages(messages: list) -> list[dict]:
 
-    agent_messages = state.get("agent_messages", [])
+    serialized = []
 
-    if agent_messages and agent_messages[-1].type == "tool":
-        messages = agent_messages
-        new_messages = []
+    for message in messages:
 
-    else:
-        query = state["messages"][-1].content
+        if hasattr(message, "type"):
+            role = message.type
+            content = message.content
 
-        prompt = load_prompt(
-            "solution_builder_prompt",
-            name=state["name"],
-            intent=state["intent"],
-            query=query,
-            context=state.get("context", []),
-            collected_information=state.get("collected_information", {}),
-            unavailable_information=state.get("unavailable_information", []),
-            asked_questions=state.get("asked_questions", []),
-            gaps=state.get("gaps", []),
-            severity=state.get("severity", 1),
-            customer_effort=state.get("customer_effort", "moderate")
+        else:
+            role = message.get("role", "unknown")
+            content = message.get("content", "")
+
+        if role == "human":
+            role = "user"
+        elif role == "ai":
+            role = "assistant"
+
+        serialized.append({
+            "role": role,
+            "content": content
+        })
+
+    return serialized
+
+def serialize_evidence_sheet(evidence_sheet) -> str:
+
+    evidence_data = asdict(evidence_sheet)
+
+    return json.dumps(
+        evidence_data,
+        indent=2,
+        default=lambda value: (
+            value.value if isinstance(value, Enum) else str(value)
         )
+    )
 
-        human_message = HumanMessage(content=prompt)
+def build_solution_curator_prompt(
+    state: State,
+    evidence_sheet
+) -> str:
 
-        messages = agent_messages + [human_message]
-        new_messages = [human_message]
+    messages = serialize_messages(
+        state.get("messages", [])
+    )
 
-    response = solution_llm.invoke(messages)
+    # Extract the latest customer query
+    customer_query = next(
+        (
+            message["content"]
+            for message in reversed(messages)
+            if message["role"] == "user"
+        ),
+        None
+    )
 
-    return {
-        "agent_messages": new_messages + [response]
+    if not customer_query:
+        raise ValueError("Customer query not found in conversation.")
+
+    # Prepare the structured Reasoner assessment
+    reasoner_assessment = {
+        "identified_gaps": state.get("gaps", []),
+        "collected_information": state.get(
+            "collected_information", {}
+        ),
+        "unavailable_information": state.get(
+            "unavailable_information", []
+        ),
+        "resolution_status": state.get("resolution_status")
     }
 
-def solution_router(state:State) -> str:
-    last_message = state["agent_messages"][-1]
+    # Prepare the Follow-up Agent decision
+    followup_decision = {
+        "action": state.get("action")
+    }
 
-    if last_message.tool_calls:
-        return "tools"
-    return "solution_complete"
+    # Serialize the evidence sheet
+    evidence_data = json.loads(
+        serialize_evidence_sheet(evidence_sheet)
+    )
 
-def solution_complete(state: State) -> dict:
-    content = state["agent_messages"][-1].content
-    if isinstance(content, str):
-        response = content
+    # Only eligible evidence should be assessed
+    eligible_ids = {
+        chunk.chunk_id
+        for chunk in evidence_sheet.eligible_evidence
+    }
 
-    elif isinstance(content, list):
-        response = "\n".join(
-            block["text"]
-            for block in content
-            if isinstance(block, dict)
-            and block.get("type") == "text"
-            and isinstance(block.get("text"), str)
+    evidence_data["evidence"] = [
+        chunk
+        for chunk in evidence_data["evidence"]
+        if chunk["chunk_id"] in eligible_ids
+    ]
+
+    curator_input = {
+        "customer_query": customer_query,
+        "conversation_history": messages,
+        "reasoner_assessment": reasoner_assessment,
+        "followup_decision": followup_decision,
+        "retrieval_query": state.get("search_query"),
+        "evidence_sheet": evidence_data
+    }
+
+    prompt = f"""
+        You are the Solution Curator in Crackers' multi-agent
+        customer support system.
+
+        Your responsibility is to assess retrieved evidence and
+        determine how well it supports answering the customer's query.
+
+        You must perform four tasks.
+
+        TASK 1: CHUNK-LEVEL RELEVANCE ASSESSMENT
+
+        Assess every eligible evidence chunk independently.
+
+        Determine whether its content contributes to answering
+        the customer's original query.
+
+        Use:
+        - relevant
+        - partially_relevant
+        - irrelevant
+
+        TASK 2: CHUNK-LEVEL APPLICABILITY ASSESSMENT
+
+        Determine whether the information in each chunk applies
+        to the customer's actual situation, considering the
+        conversation history and Reasoner's assessment.
+
+        Use:
+        - applicable
+        - partially_applicable
+        - not_applicable
+        - insufficient_context
+
+        Relevance and applicability are independent assessments.
+        A chunk can be relevant but have insufficient context
+        to determine whether its information applies.
+
+        TASK 3: IDENTIFY KNOWLEDGE GAPS
+
+        Identify information required to answer the customer's
+        query that is missing from the available evidence.
+
+        Consider whether the missing information concerns:
+        - Company policies or procedures.
+        - Customer-specific information.
+        - Live or dynamic operational information.
+        - Technical details necessary to resolve the issue.
+
+        Do not repeat the Reasoner's customer-information gaps
+        unless they also represent gaps in the available evidence.
+
+        TASK 4: IDENTIFY UNSUPPORTED PROCEDURES
+
+        Identify company-specific actions, procedures, commitments,
+        or policy claims that cannot be established from the
+        available evidence.
+
+        Important distinctions:
+        - Missing evidence does not mean a procedure is prohibited.
+        - Do not invent company policies.
+        - Do not infer authorization for an action from general
+        technical knowledge.
+        - Do not label a procedure unsupported if the evidence
+        explicitly establishes it.
+
+        GENERAL RULES
+
+        1. Assess every eligible evidence chunk exactly once.
+        2. Use the original customer query as the primary reference.
+        3. Use conversation history to understand the customer's
+        actual circumstances.
+        4. Use the Reasoner's structured assessment as diagnostic
+        context, not as a replacement for evidence.
+        5. Do not modify or invent evidence content.
+        6. Do not treat retrieval scores as probabilities or
+        confidence values.
+        7. Do not make escalation decisions.
+        8. Do not generate a customer-facing response.
+        9. Do not treat the retrieval query as the customer's
+        original question.
+        10. Provide concise, evidence-grounded assessment reasons.
+
+        INPUT DATA:
+
+        {json.dumps(curator_input, indent=2, ensure_ascii=False)}
+    """
+
+    return prompt
+
+def build_retrieval_query_prompt(state: State) -> str:
+
+    # 1. Serialize conversation history
+    messages = serialize_messages(
+        state.get("messages", [])
+    )
+
+    # 2. Extract the original customer query
+    customer_query = next(
+        (
+            message["content"]
+            for message in messages
+            if message["role"] == "user"
+        ),
+        None
+    )
+
+    if not customer_query:
+        raise ValueError(
+            "Customer query not found in conversation."
         )
 
-    else:
-        raise ValueError("Unexpected solution response format.")
+    # 3. Collect relevant structured context
+    diagnostic_context = {
+        "intent": state.get("intent"),
+        "collected_information": state.get(
+            "collected_information", {}
+        ),
+    }
 
-    if not response.strip():
-        raise ValueError("Solution Builder returned an empty response.")
+    # 4. Prepare generator input
+    generator_input = {
+        "customer_query": customer_query,
+        "conversation_history": messages,
+        "diagnostic_context": diagnostic_context,
+    }
 
+    # 5. Construct prompt
+    prompt = f"""
+        You are the Retrieval Query Generator in Crackers'
+        multi-agent customer support system.
+
+        Your responsibility is to transform the customer's
+        original issue and relevant conversation details into
+        ONE focused query for the company knowledge base.
+
+        INPUT:
+
+        {json.dumps(generator_input, indent=2, ensure_ascii=False)}
+
+        INSTRUCTIONS:
+
+        1. Treat the original customer query as the primary
+           description of the issue.
+
+        2. Use subsequent conversation messages to incorporate
+           relevant clarifications and customer-provided facts.
+
+        3. Preserve the actual problem, important error messages,
+           affected functionality, and relevant environmental details.
+
+        4. Identify the underlying knowledge-base subject,
+           such as account authentication, order cancellation,
+           refund processing, or delivery issues.
+
+        5. Generate a concise search query containing only
+           information that helps retrieve relevant KB content.
+
+        6. Prioritize the customer's actual issue over
+           secondary diagnostic details.
+
+        7. Do not introduce assumptions or unreported facts.
+
+        8. Do not generate speculative troubleshooting procedures,
+           diagnostic checklists, investigation plans, or
+           hypothetical root causes.
+
+        9. Do not expand the query with technical concepts
+           unless they are directly relevant to the reported issue.
+
+        10. Do not generate multiple queries.
+
+        11. Do not answer the customer's question.
+
+        12. Do not invent or infer company policies.
+
+        IMPORTANT:
+
+        - The query is intended for knowledge-base retrieval,
+          not technical investigation.
+        - Conversation history provides context; it must not
+          replace the original customer issue.
+        - Include relevant customer-provided details, but
+          exclude information that does not improve retrieval.
+        - Return only the structured output matching the
+          supplied schema.
+
+        Generate one focused retrieval query.
+    """
+
+    return prompt
+
+def retrieval_query_generator(state: State) -> dict:
+
+    print("Generating retrieval query...")
+
+    # 1. Ensure the workflow is allowed to proceed
+    if state.get("action") != "proceed":
+        raise ValueError(
+            "Retrieval Query Generator can only run when "
+            "the Follow-up Agent action is 'proceed'."
+        )
+
+    # 2. Build the prompt
+    prompt = build_retrieval_query_prompt(state)
+
+    # 3. Generate structured output
+    result = invoke_structured_llm(
+        prompt=prompt,
+        output_model=RetrievalQueryOutput
+    )
+
+    # 4. Extract and validate the search query
+    search_query = result.search_query.strip()
+
+    if not search_query:
+        raise ValueError(
+            "Retrieval Query Generator returned an empty query."
+        )
+    if len(search_query) > 500:
+        raise ValueError(
+            "Retrieval Query Generator produced an excessively long query."
+        )
+
+    print(f"Generated search query: {search_query}")
+
+    # 5. Update workflow state
+    return {
+        "search_query": search_query,
+
+        "context": state.get("context", []) + [
+            {
+                "agent": "retrieval_query_generator",
+                "search_query": search_query
+            }
+        ]
+    }
+
+def solution_curator(state: State) -> dict:
+
+    print("Running Solution Curator...")
+
+    # 1. Ensure the workflow is allowed to proceed
+    if state.get("action") != "proceed":
+        raise ValueError(
+            "Solution Curator can only run when "
+            "the Follow-up Agent action is 'proceed'."
+        )
+
+    # 2. Get the retrieval query
+    search_query = state.get("search_query")
+
+    if not search_query or not search_query.strip():
+        raise ValueError(
+            "Search query is missing. "
+            "Retrieval Query Generator must run first."
+        )
+
+    # 3. Retrieve and validate evidence
+    evidence_sheet = retrieve_evidence_sheet(search_query)
+
+    # 4. Handle the case where no eligible evidence exists
+    if not evidence_sheet.eligible_evidence:
+        evidence_sheet.knowledge_gaps.append(
+            "No eligible evidence was available for assessment."
+        )
+
+        return {
+            "evidence_sheet": evidence_sheet
+        }
+
+    # 5. Build the Solution Curator prompt
+    prompt = build_solution_curator_prompt(
+        state=state,
+        evidence_sheet=evidence_sheet
+    )
+
+    # 6. Invoke LLM with structured output
+    assessment = invoke_structured_llm(
+        prompt=prompt,
+        output_model=SolutionCuratorOutput
+    )
+
+    # 7. Apply the assessment to retrieved evidence
+    evidence_sheet = apply_curator_assessment(
+        evidence_sheet=evidence_sheet,
+        assessment=assessment
+    )
+
+    print("Solution Curator assessment completed.")
+
+    return {
+        "evidence_sheet": evidence_sheet
+    }
+
+def solution_builder(state: State) -> dict:
+
+    print("Generating customer support solution...")
+
+    # 1. Extract conversation history
+    conversation = serialize_messages(
+        state.get("messages", [])
+    )
+
+    # 2. Extract the latest customer query
+    query = next(
+        (
+            message["content"]
+            for message in reversed(conversation)
+            if message["role"] == "user"
+        ),
+        None
+    )
+
+    if not query:
+        raise ValueError("Customer query not found.")
+
+    # 3. Retrieve the assessed Evidence Sheet
+    evidence_sheet = state.get("evidence_sheet")
+
+    if evidence_sheet is None:
+        raise ValueError("Evidence Sheet is missing.")
+
+    # 4. Serialize the Evidence Sheet
+    evidence_data = json.loads(
+        serialize_evidence_sheet(evidence_sheet)
+    )
+
+    # 5. Filter evidence for solution generation
+    evidence_data["evidence"] = [
+        chunk
+        for chunk in evidence_data["evidence"]
+        if (
+            chunk["validation_status"] in ("valid", "warning")
+            and chunk["relevance"] in (
+                "relevant",
+                "partially_relevant"
+            )
+            and chunk["applicability"] in (
+                "applicable",
+                "partially_applicable",
+                "insufficient_context"
+            )
+        )
+    ]
+
+    # 6. Build the Solution Builder prompt
+    prompt = load_prompt(
+        "solution_builder_prompt",
+        query=query,
+        conversation_history=json.dumps(
+            conversation,
+            indent=2,
+            ensure_ascii=False
+        ),
+        evidence_sheet=json.dumps(
+            evidence_data,
+            indent=2,
+            ensure_ascii=False
+        )
+    )
+
+    # 7. Invoke the LLM
+    response = invoke_llm(prompt)
+
+    if not isinstance(response, str) or not response.strip():
+        raise ValueError(
+            "Solution Builder returned an empty or invalid response."
+        )
+
+    response = response.strip()
+
+    print("Solution generated successfully.")
     print(f"Assistant: {response}")
 
+    # 8. Update workflow state
     return {
         "solution": response,
         "messages": [
@@ -686,13 +1104,13 @@ builder.add_node("unsupported_intent_handler", unsupported_intent_handler)
 builder.add_node("reasoner", reasoner)
 builder.add_node("followup", followup)
 
+builder.add_node("retrieval_query_generator", retrieval_query_generator)
+builder.add_node("solution_curator", solution_curator)
+
 builder.add_node("solution_builder", solution_builder)
-builder.add_node("tools", tool_node)
-builder.add_node("solution_complete", solution_complete)
 
 builder.add_node("wait_for_customer", wait_for_customer)
 
-builder.add_node("escalation_router", escalation_router)
 builder.add_node("billing_handler", billing_handler)
 builder.add_node("technical_support_handler", technical_support_handler)
 
@@ -725,30 +1143,25 @@ builder.add_conditional_edges(
     followup_router,
     {
         "wait_for_customer": "wait_for_customer",
-        "solution_builder": "solution_builder",
-        "escalation_router": "escalation_router",
+        "retrieval_query_generator": "retrieval_query_generator",
+        "billing_handler": "billing_handler",
+        "technical_support_handler": "technical_support_handler",
         "end": END
     }
 )
-builder.add_conditional_edges(
-    "solution_builder",
-    solution_router,
-    {
-        "tools": "tools",
-        "solution_complete": "solution_complete"
-    }
+builder.add_edge(
+    "retrieval_query_generator",
+    "solution_curator"
 )
-builder.add_edge("tools","solution_builder")
-builder.add_edge("solution_complete", "wait_for_customer")
+
+builder.add_edge(
+    "solution_curator",
+    "solution_builder"
+)
+
+
+builder.add_edge("solution_builder", "wait_for_customer")
 builder.add_edge("wait_for_customer", "reasoner")
-builder.add_conditional_edges(
-    "escalation_router",
-    escalation_router,
-    {
-        "billing_handler": "billing_handler",
-        "technical_support_handler": "technical_support_handler"
-    }
-)
 
 builder.add_edge("billing_handler", END)
 builder.add_edge("technical_support_handler", END)

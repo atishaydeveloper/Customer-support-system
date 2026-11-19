@@ -24,7 +24,7 @@ DOCUMENT_TITLE = "Crackers Customer Support Knowledge Base"
 
 DOCUMENT_VERSION = "2.0"
 
-EFFECTIVE_DATE = "2026-11-17"
+EFFECTIVE_DATE = "2026-11-18T00:00:00Z"
 
 DOCUMENT_ACTIVE = True
 
@@ -122,9 +122,9 @@ def enrich_chunk_metadata(documents):
         section_path = " > ".join(section_headers)
 
         # Generate deterministic chunk identifier.
-        chunk_id = (
-            f"{DOCUMENT_ID}-v{DOCUMENT_VERSION}-{index:04d}"
-        )
+        safe_version = DOCUMENT_VERSION.replace(".", "_")
+
+        chunk_id = f"{DOCUMENT_ID}-v{safe_version}-{index:04d}"
 
         # Add document and chunk metadata.
         metadata.update({
@@ -292,7 +292,11 @@ def validate_chunks(documents):
     print("All chunks passed metadata validation.")
 
 
-if __name__ == "__main__":
+def load_and_chunk_document():
+    """
+    Load Markdown, perform structural chunking,
+    remove boilerplate, enrich metadata and validate chunks.
+    """
 
     markdown_text = MARKDOWN_PATH.read_text(encoding="utf-8")
 
@@ -305,7 +309,14 @@ if __name__ == "__main__":
     # 3. Enrich metadata
     documents = enrich_chunk_metadata(documents)
 
+    # 4. Validate chunks
     validate_chunks(documents)
+
+    return documents
+
+if __name__ == "__main__":
+
+    documents = load_and_chunk_document()
 
     print("\n========== CHUNK DISTRIBUTION ==========")
 
