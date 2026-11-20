@@ -471,24 +471,27 @@ def build_solution_curator_prompt(
     evidence_sheet
 ) -> str:
 
+    # 1. Serialize conversation history
     messages = serialize_messages(
         state.get("messages", [])
     )
 
-    # Extract the latest customer query
+    # 2. Extract the original customer query
     customer_query = next(
         (
             message["content"]
-            for message in reversed(messages)
+            for message in messages
             if message["role"] == "user"
         ),
         None
     )
 
     if not customer_query:
-        raise ValueError("Customer query not found in conversation.")
+        raise ValueError(
+            "Customer query not found in conversation."
+        )
 
-    # Prepare the structured Reasoner assessment
+    # 3. Prepare structured Reasoner assessment
     reasoner_assessment = {
         "identified_gaps": state.get("gaps", []),
         "collected_information": state.get(
@@ -500,17 +503,17 @@ def build_solution_curator_prompt(
         "resolution_status": state.get("resolution_status")
     }
 
-    # Prepare the Follow-up Agent decision
+    # 4. Prepare Follow-up Agent decision
     followup_decision = {
         "action": state.get("action")
     }
 
-    # Serialize the evidence sheet
+    # 5. Serialize Evidence Sheet
     evidence_data = json.loads(
         serialize_evidence_sheet(evidence_sheet)
     )
 
-    # Only eligible evidence should be assessed
+    # 6. Include only eligible evidence
     eligible_ids = {
         chunk.chunk_id
         for chunk in evidence_sheet.eligible_evidence
@@ -522,6 +525,7 @@ def build_solution_curator_prompt(
         if chunk["chunk_id"] in eligible_ids
     ]
 
+    # 7. Prepare Curator input
     curator_input = {
         "customer_query": customer_query,
         "conversation_history": messages,
@@ -531,87 +535,158 @@ def build_solution_curator_prompt(
         "evidence_sheet": evidence_data
     }
 
+    # 8. Construct Curator prompt
     prompt = f"""
         You are the Solution Curator in Crackers' multi-agent
         customer support system.
 
         Your responsibility is to assess retrieved evidence and
-        determine how well it supports answering the customer's query.
+        determine how well it supports answering the customer's
+        original issue.
 
-        You must perform four tasks.
+        You do not retrieve information, diagnose the issue,
+        make escalation decisions, or generate customer-facing
+        responses.
 
         TASK 1: CHUNK-LEVEL RELEVANCE ASSESSMENT
 
         Assess every eligible evidence chunk independently.
 
-        Determine whether its content contributes to answering
-        the customer's original query.
+        Determine how directly its content contributes to
+        answering the original customer query.
 
-        Use:
+        Use exactly one status:
+
         - relevant
         - partially_relevant
         - irrelevant
 
+        Assessment guidance:
+
+        - Relevant: Directly addresses the reported issue
+          or provides information necessary to resolve it.
+        - Partially relevant: Provides supporting information
+          but does not directly address the complete issue.
+        - Irrelevant: Does not meaningfully contribute to
+          answering the customer's issue.
+
         TASK 2: CHUNK-LEVEL APPLICABILITY ASSESSMENT
 
         Determine whether the information in each chunk applies
-        to the customer's actual situation, considering the
-        conversation history and Reasoner's assessment.
+        to the customer's actual circumstances.
 
-        Use:
+        Use exactly one status:
+
         - applicable
         - partially_applicable
         - not_applicable
         - insufficient_context
 
+        Assessment guidance:
+
+        - Applicable: Available information establishes that
+          the evidence applies to this customer's situation.
+        - Partially applicable: Some information applies,
+          but other parts depend on unresolved conditions.
+        - Not applicable: Available information establishes
+          that the evidence does not apply.
+        - Insufficient context: There is insufficient information
+          to determine whether the evidence applies.
+
+        IMPORTANT:
+
+        Do not confuse a plausible explanation with an established
+        explanation.
+
+        For example, a documented account-lockout policy is
+        relevant to login failures. However, do not mark it
+        applicable merely because a customer cannot log in.
+        The customer's account-lockout condition must be established.
+
         Relevance and applicability are independent assessments.
-        A chunk can be relevant but have insufficient context
-        to determine whether its information applies.
 
         TASK 3: IDENTIFY KNOWLEDGE GAPS
 
-        Identify information required to answer the customer's
-        query that is missing from the available evidence.
+        Identify evidence gaps that prevent a reliable answer
+        to the original customer query.
 
-        Consider whether the missing information concerns:
-        - Company policies or procedures.
-        - Customer-specific information.
-        - Live or dynamic operational information.
-        - Technical details necessary to resolve the issue.
+        Consider three categories:
 
-        Do not repeat the Reasoner's customer-information gaps
-        unless they also represent gaps in the available evidence.
+        A. COMPANY POLICY OR PROCEDURE GAPS
+        Information about company rules, permitted actions,
+        responsibilities, or procedures that is absent from
+        the available evidence.
+
+        B. LIVE OPERATIONAL INFORMATION GAPS
+        Dynamic information that cannot be established using
+        static KB evidence, such as current service availability,
+        order status, payment status, or shipment status.
+
+        C. TECHNICAL INFORMATION GAPS
+        Technical information necessary to explain or resolve
+        the issue that is absent from the available evidence.
+
+        Do not simply repeat customer-information gaps identified
+        by the Reasoner.
+
+        Customer-specific information gaps belong to the Reasoner.
+        Identify them here only when they expose a distinct
+        limitation in the available evidence.
+
+        Do not invent missing information.
 
         TASK 4: IDENTIFY UNSUPPORTED PROCEDURES
 
-        Identify company-specific actions, procedures, commitments,
-        or policy claims that cannot be established from the
-        available evidence.
+        Identify company-specific actions, procedures,
+        commitments, or policy claims that cannot be established
+        or authorized using the available evidence.
 
-        Important distinctions:
-        - Missing evidence does not mean a procedure is prohibited.
-        - Do not invent company policies.
-        - Do not infer authorization for an action from general
-        technical knowledge.
-        - Do not label a procedure unsupported if the evidence
-        explicitly establishes it.
+        Distinguish carefully:
+
+        - An undocumented procedure is not necessarily prohibited.
+        - Missing evidence does not establish that an action
+          is unauthorized in every circumstance.
+        - General technical knowledge does not establish
+          Crackers' authority to perform an action.
+        - Do not classify an explicitly documented procedure
+          as unsupported.
+        - Do not invent restrictions or company policies.
 
         GENERAL RULES
 
         1. Assess every eligible evidence chunk exactly once.
-        2. Use the original customer query as the primary reference.
+
+        2. Use the original customer query as the primary
+           reference for all assessments.
+
         3. Use conversation history to understand the customer's
-        actual circumstances.
+           actual circumstances.
+
         4. Use the Reasoner's structured assessment as diagnostic
-        context, not as a replacement for evidence.
-        5. Do not modify or invent evidence content.
-        6. Do not treat retrieval scores as probabilities or
-        confidence values.
-        7. Do not make escalation decisions.
-        8. Do not generate a customer-facing response.
-        9. Do not treat the retrieval query as the customer's
-        original question.
-        10. Provide concise, evidence-grounded assessment reasons.
+           context, not as a replacement for evidence.
+
+        5. Do not assume that every retrieved chunk applies
+           to the customer's situation.
+
+        6. Do not modify, extend, or invent evidence content.
+
+        7. Do not treat retrieval scores as probabilities
+           or confidence values.
+
+        8. Do not make escalation decisions.
+
+        9. Do not generate a customer-facing response.
+
+        10. Do not treat the retrieval query as the customer's
+            original question.
+
+        11. Keep assessment reasons concise and evidence-grounded.
+
+        12. Return assessments for every eligible chunk,
+            including chunks classified as irrelevant.
+
+        13. Return only the structured output matching
+            the supplied schema.
 
         INPUT DATA:
 
@@ -705,6 +780,19 @@ def build_retrieval_query_prompt(state: State) -> str:
         11. Do not answer the customer's question.
 
         12. Do not invent or infer company policies.
+
+        13. Never include personally identifiable information such as
+            customer names, email addresses, phone numbers, or account IDs.
+
+        14. Exclude operational authorizations, consent decisions,
+            escalation details, and internal workflow information.
+
+        15. Include technical environment details only when they
+            meaningfully help retrieve relevant knowledge-base content.
+
+        16. Do not include information intended exclusively for
+            live-system investigation, such as server-log correlation
+            permissions or public IP addresses.
 
         IMPORTANT:
 
@@ -876,6 +964,25 @@ def solution_builder(state: State) -> dict:
         )
     ]
 
+    # Debug: Inspect the exact Evidence Sheet sent to Solution Builder
+    print("\n" + "=" * 70)
+    print("EVIDENCE SHEET PROVIDED TO SOLUTION BUILDER")
+    print("=" * 70)
+
+    print(
+        json.dumps(
+            evidence_data,
+            indent=2,
+            ensure_ascii=False
+        )
+    )
+
+    print("=" * 70)
+    print(
+        f"Evidence chunks provided: {len(evidence_data['evidence'])}"
+    )
+    print("=" * 70 + "\n")
+
     # 6. Build the Solution Builder prompt
     prompt = load_prompt(
         "solution_builder_prompt",
@@ -980,117 +1087,388 @@ def reasoner_route(state: State) -> str:
     return "followup"
 
 def build_escalation_context(state: State) -> dict:
-    conversation=[]
+
+    conversation = []
 
     for message in state.get("messages", []):
-        role = (
-            "Customer"
-            if isinstance(message, HumanMessage)
-            else "Assistant"
-        )
 
-        conversation.append({"role": role, "content": message.content})
+        if isinstance(message, HumanMessage):
+            role = "Customer"
+        elif isinstance(message, AIMessage):
+            role = "Assistant"
+        else:
+            role = "System"
+
+        conversation.append({
+            "role": role,
+            "content": message.content
+        })
 
     return {
-        "customer_name": state["name"],
-        "customer_email": state["email"],
-        "intent": state["intent"],
+        "customer": {
+            "name": state.get("name"),
+            "email": state.get("email")
+        },
+
+        "issue": {
+            "intent": state.get("intent"),
+            "original_query": next(
+                (
+                    message["content"]
+                    for message in conversation
+                    if message["role"] == "Customer"
+                ),
+                None
+            )
+        },
+
         "conversation_history": conversation,
-        "reasoner_assessment":{
-            "reasoning": state["reasoning"],
-            "severity": state["severity"],
-            "gaps": state["gaps"],
-            "resolution_status": state["resolution_status"]
+
+        "reasoner_assessment": {
+            "reasoning": state.get("reasoning"),
+            "severity": state.get("severity"),
+            "gaps": state.get("gaps", []),
+            "resolution_status": state.get("resolution_status"),
+            "collected_information": state.get(
+                "collected_information", {}
+            ),
+            "unavailable_information": state.get(
+                "unavailable_information", []
+            ),
+            "customer_effort": state.get("customer_effort")
         }
     }
 
 def billing_handler(state: State) -> dict:
+
     print("Handling billing query...")
+
     escalation_context = build_escalation_context(state)
+
     prompt = f"""
-        You are preparing an escalation email for the billing support team.
+You are generating an internal billing escalation email
+for Crackers' Billing Support Team.
 
-        Customer Information and Issue Context:
-        {json.dumps(escalation_context, indent=2)}
+Your audience consists of billing support specialists who need
+to understand the customer's issue and determine the appropriate
+financial investigation or intervention.
 
-        Instructions:
-        - Summarize the customer's original issue.
-        - Include relevant troubleshooting already performed.
-        - Explain why the issue requires human intervention.
-        - Mention any missing information that may help the billing team.
-        - Inform the customer that the billing team will reach out shortly.
-        - Address the customer by name.
-        - Maintain a polite and professional tone.
+Generate a concise, structured, actionable escalation email.
 
-        Return ONLY valid JSON:
+## CUSTOMER AND ISSUE CONTEXT
 
-        {{
-            "subject": "Email Subject",
-            "body": "Email Body"
-        }}
-    """
+{json.dumps(escalation_context, indent=2, ensure_ascii=False)}
+
+## EMAIL STRUCTURE
+
+### 1. Issue Summary
+
+Include:
+- Customer name and email.
+- Brief description of the billing or payment issue.
+- Relevant transaction date and time, if available.
+- Order ID or transaction reference, if available.
+- Severity and resolution status, if available.
+
+### 2. Actions Already Performed
+
+Include relevant actions confirmed by the conversation.
+
+Examples:
+- Customer attempted payment.
+- Payment was deducted but order confirmation was not received.
+- Customer checked their payment status.
+- Customer reported duplicate transactions.
+- Customer contacted their bank.
+
+IMPORTANT:
+- Distinguish confirmed actions from recommended but unconfirmed actions.
+- Include outcomes where known.
+- Do not invent transaction verification or reconciliation results.
+
+### 3. Outstanding Information
+
+List relevant information that is unavailable or unconfirmed.
+
+Examples:
+- Transaction reference or UTR.
+- Order ID.
+- Payment timestamp.
+- Payment method.
+- Transaction status.
+- Bank confirmation or payment receipt.
+
+Only include information relevant to the reported issue.
+
+Never request passwords, OTPs, CVVs, PINs, or complete card details.
+
+### 4. Reason for Escalation
+
+Explain why the billing issue requires human investigation.
+
+Examples:
+- Payment deducted without order confirmation.
+- Duplicate payment reported.
+- Refund not received within the documented timeline.
+- Transaction status cannot be established from the available information.
+
+Do not present unverified financial findings as confirmed facts.
+
+### 5. Requested Billing Investigation
+
+Provide specific, actionable requests relevant to the issue.
+
+Examples:
+- Verify the transaction status in the payment system.
+- Reconcile the payment against the order record.
+- Investigate duplicate payment entries.
+- Verify refund initiation and transaction reference.
+- Identify any payment gateway failures.
+
+Only request investigations justified by the available information.
+
+Do not assume that a refund, reversal, or adjustment is authorized.
+
+### 6. Customer Communication
+
+Briefly state whether the customer has been informed about
+the escalation and what they have been told.
+
+Do not claim that notification has occurred unless
+the conversation establishes it.
+
+## GENERAL RULES
+
+1. Keep the email concise and easy to scan.
+2. Avoid repeating information across sections.
+3. Prioritize confirmed facts over assumptions.
+4. Distinguish missing information from confirmed findings.
+5. Never invent transaction details or financial outcomes.
+6. Do not expose sensitive payment or authentication information.
+7. Address the internal audience as "Billing Support Team".
+8. Do not generate a customer-facing troubleshooting response.
+9. Do not promise refund or resolution timelines without evidence.
+10. Maintain a professional and direct tone.
+
+## OUTPUT FORMAT
+
+Return ONLY valid JSON with exactly these two fields:
+
+{{
+    "subject": "Billing Support Required | [Issue] | [Customer Name]",
+    "body": "Complete formatted internal escalation email"
+}}
+"""
+
     response = invoke_llm(prompt)
+
     result = json.loads(response)
+
     subject = result["subject"]
     body = result["body"]
-    send_email(to_email=state['email'], subject=subject, body=body)
-    print(f"A ticket has been raised for your query. Please check your email for updates.")
+
+    BILLING_SUPPORT_EMAIL = os.getenv("BILLING_SUPPORT_EMAIL")
+
+    if not BILLING_SUPPORT_EMAIL:
+        raise ValueError("BILLING_SUPPORT_EMAIL is not configured.")
+
+    send_email(
+        to_email=BILLING_SUPPORT_EMAIL,
+        subject=subject,
+        body=body
+    )
+
+    print("Billing escalation email sent successfully.")
+
     return {
         "status": "escalated",
         "messages": [
-            AIMessage(content="Your issue has been escalated to our support team. Please check your email for confirmation.")
+            AIMessage(
+                content=(
+                    "Your issue has been escalated to our Billing "
+                    "Support Team. Please check your email for confirmation."
+                )
+            )
         ],
         "context": state.get("context", []) + [
             {
                 "agent": "billing_handler",
-                "status": "escalated"
+                "status": "escalated",
+                "email_sent": True
             }
         ]
     }
 
 def technical_support_handler(state: State) -> dict:
+
     print("Handling technical support query...")
+
     escalation_context = build_escalation_context(state)
+
     prompt = f"""
-        You are preparing an escalation email for the technical support team.
+        You are generating an internal technical support escalation email
+        for Crackers' Technical Support Team.
 
-        Customer Information and Issue Context:
-        {json.dumps(escalation_context, indent=2)}
+        Your audience consists of technical support engineers who need
+        to understand the customer's issue and determine what investigation
+        or intervention is required.
 
-        Instructions:
-        - Summarize the customer's original issue.
-        - Include relevant troubleshooting already performed.
-        - Explain why the issue requires human intervention.
-        - Mention any missing information that may help the technical support team.
-        - Inform the customer that the technical support team will reach out shortly.
-        - Address the customer by name.
-        - Maintain a polite and professional tone.
+        Generate a concise, structured, actionable escalation email.
 
-        Return ONLY valid JSON:
+        ## CUSTOMER AND ISSUE CONTEXT
+
+        {json.dumps(escalation_context, indent=2, ensure_ascii=False)}
+
+        ## EMAIL STRUCTURE
+
+        Organize the email using the following sections.
+
+        ### 1. Issue Summary
+        Include:
+        - Customer name and email.
+        - Brief description of the reported issue.
+        - Relevant occurrence timestamp, including timezone, if available.
+        - Current severity and resolution status, if available.
+
+        Keep this section concise.
+
+        ### 2. Troubleshooting Performed
+        List relevant troubleshooting actions and their outcomes.
+
+        IMPORTANT:
+        - Distinguish actions explicitly confirmed as completed by the
+        customer from actions merely recommended by the support agent.
+        - Include only relevant troubleshooting.
+        - Do not represent an unconfirmed action as completed.
+        - Avoid repeating information.
+
+        ### 3. Outstanding Information
+        List information or diagnostic artifacts that are relevant
+        to further investigation but are currently unavailable.
+
+        IMPORTANT:
+        - Include only genuinely missing or unconfirmed information.
+        - Do not automatically request HAR files, browser logs,
+        screenshots, IP addresses, or other diagnostics.
+        - Include technical artifacts only when relevant to the issue.
+        - Do not present speculative diagnostic requirements as
+        established facts.
+
+        ### 4. Reason for Escalation
+        Briefly explain:
+        - Why standard customer support cannot currently resolve
+        the issue.
+        - What aspect requires technical investigation.
+        - What remains unknown.
+
+        Do not present an unverified root cause as a confirmed finding.
+
+        ### 5. Requested Technical Investigation
+        Provide specific, actionable investigation requests.
+
+        Examples, where relevant:
+        - Review authentication or application logs.
+        - Check relevant service errors and request failures.
+        - Investigate payment reconciliation discrepancies.
+        - Verify whether a relevant service incident exists.
+
+        Only recommend investigations justified by the customer's
+        reported issue and available context.
+
+        Do not assume access to systems or capabilities that have
+        not been established.
+
+        ### 6. Customer Communication
+        Briefly state whether the customer has been informed about
+        the escalation and what they have been told.
+
+        Do not claim that the customer has been notified unless
+        the conversation context establishes this.
+
+        ## GENERAL RULES
+
+        1. Keep the email concise and easy for an engineer to scan.
+        2. Avoid repeating the same information across sections.
+        3. Prioritize confirmed facts over assumptions.
+        4. Clearly distinguish confirmed information from unknowns.
+        5. Do not invent customer details, diagnostic results,
+        investigation findings, or technical capabilities.
+        6. Do not expose passwords, OTPs, authentication tokens,
+        CVVs, or other sensitive authentication information.
+        7. Address the internal audience as "Technical Support Team".
+        8. Do not write a customer-facing troubleshooting response.
+        9. Do not promise resolution timelines.
+        10. Use a professional, direct tone.
+
+        ### Troubleshooting Evidence Rules
+
+        Use the conversation history as the primary source for determining
+        which troubleshooting actions were performed.
+
+        Distinguish between:
+
+        - Confirmed completed actions.
+        - Actions recommended by the assistant but not confirmed.
+        - Actions attempted by the customer that did not resolve the issue.
+        - Actions whose completion status is unknown.
+
+        Never classify an action as completed merely because the assistant
+        recommended it.
+
+        Use the Reasoner's collected_information and unavailable_information
+        as supporting context, not as proof that a particular troubleshooting
+        action was completed.
+
+        ## OUTPUT FORMAT
+
+        Return ONLY valid JSON with exactly these two fields:
 
         {{
-            "subject": "Email Subject",
-            "body": "Email Body"
+            "subject": "Technical Support Required | [Issue] | [Customer Name]",
+            "body": "Complete formatted internal escalation email"
         }}
     """
+
     response = invoke_llm(prompt)
+
     result = json.loads(response)
+
     subject = result["subject"]
     body = result["body"]
-    send_email(to_email=state['email'], subject=subject, body=body)
-    print(f"A ticket has been raised for your query. Please check your email for updates.")
+
+    TECHNICAL_SUPPORT_EMAIL = os.getenv("TECHNICAL_SUPPORT_EMAIL")
+
+    if not TECHNICAL_SUPPORT_EMAIL:
+        raise ValueError("TECHNICAL_SUPPORT_EMAIL is not configured.")
+
+    # Send the internal escalation email to Technical Support.
+    send_email(
+        to_email=TECHNICAL_SUPPORT_EMAIL,
+        subject=subject,
+        body=body
+    )
+
+    print("Technical support escalation email sent successfully.")
+
     return {
-            "status": "escalated",
-            "messages": [
-                AIMessage(content="Your issue has been escalated to our support team. Please check your email for confirmation.")
-            ],
-            "context": state.get("context", []) + [
-                {
-                    "agent": "technical_support_handler",
-                    "status": "escalated"
-                }
-            ]
-        }
+        "status": "escalated",
+        "messages": [
+            AIMessage(
+                content=(
+                    "Your issue has been escalated to our Technical "
+                    "Support Team. They will reach out to you regarding "
+                    "the next steps."
+                )
+            )
+        ],
+        "context": state.get("context", []) + [
+            {
+                "agent": "technical_support_handler",
+                "status": "escalated",
+                "email_sent": True
+            }
+        ]
+    }
 
 builder = StateGraph(State)
 

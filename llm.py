@@ -114,9 +114,76 @@ def invoke_structured_llm(prompt, output_model):
     return result
 
 def image_analyser(encoded_image):
-    prompt="You have been provided with the customer's screenshot of the issue that they are facing. you are required to generate description and analysis of the image to help the other agents provide this additional necessary context. keep the output detailed and without missing any important detail that is easy to interpret by the agents in the flow. The description should only consist of things that will actually help the agents in derving the conclusion."
+    prompt = """
+        You are an Image Analysis component in a multi-agent customer support system.
+
+        Your responsibility is to inspect the customer's screenshot and extract
+        accurate, relevant visual information that helps other agents understand
+        the reported issue.
+
+        Analyze the screenshot and produce a structured, detailed description.
+
+        Follow these rules strictly:
+
+        1. OBSERVED INFORMATION
+        - Describe the visible page, application, website, or interface.
+        - Extract visible error messages, error codes, notifications, and labels.
+        - Identify relevant form fields, buttons, controls, and their visible states.
+        - Identify visible browser, device, or operating system information,
+            but only when it can reasonably be determined from the screenshot.
+        - Extract visible URLs, timestamps, and identifiers when relevant.
+        - Mention whether sensitive fields are visible, masked, or obscured.
+            Never attempt to infer masked passwords, OTPs, or other secrets.
+
+        2. TECHNICAL INTERPRETATION
+        - Explain what the visible information indicates about the reported issue.
+        - Distinguish explicit error messages from general or ambiguous errors.
+        - Identify relevant visual clues that may help narrow down the issue.
+        - Do not claim that a particular technical failure or root cause has
+            occurred unless the screenshot explicitly establishes it.
+
+        3. INFORMATION LIMITATIONS
+        - Clearly identify important details that cannot be determined
+            from the screenshot.
+        - Do not infer backend state, account status, authentication results,
+            server responses, network conditions, or system incidents.
+        - Do not assume that a visible action was successfully completed.
+        - Do not invent missing information.
+
+        4. SCOPE RESTRICTIONS
+        - Do not recommend troubleshooting steps.
+        - Do not prescribe backend investigations or technical remediation.
+        - Do not generate escalation decisions or support-ticket instructions.
+        - Do not make company-policy decisions.
+        - Do not repeat information that is not useful to understanding
+            the customer's issue.
+
+        5. OUTPUT QUALITY
+        - Be precise, objective, and easy for other agents to interpret.
+        - Separate directly observed facts from technical interpretations.
+        - Include all relevant details without unnecessary speculation.
+        - If something is unclear or unreadable, explicitly state that.
+
+        Use the following output structure:
+
+        SCREENSHOT DESCRIPTION:
+        Describe the relevant visible interface and its elements.
+
+        OBSERVED DETAILS:
+        List the important visual facts, error messages, fields, controls,
+        identifiers, and environment information.
+
+        TECHNICAL INTERPRETATION:
+        Explain what these observations indicate and what they do not establish.
+
+        INFORMATION NOT AVAILABLE:
+        List relevant diagnostic information that cannot be determined
+        from the screenshot.
+    """
+
     response = invoke_llm(prompt, encoded_image)
     return response
+
 
 solution_model = ChatOpenAI(
     model="gpt-5-mini-1",

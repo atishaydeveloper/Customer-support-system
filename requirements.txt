@@ -1,0 +1,33 @@
+# Agent orchestration
+langgraph
+langchain-core
+langchain-text-splitters
+
+# LLM integration
+openai
+
+# Azure AI services
+azure-ai-inference
+azure-search-documents
+azure-core
+
+# Document processing
+pymupdf4llm
+
+# Data validation and structured outputs
+pydantic
+
+# Embeddings and data processing
+numpy
+
+# Environment configuration
+python-dotenv
+
+# Observability and tracing
+langsmith
+
+# Gmail API integration
+google-api-python-client
+google-auth
+google-auth-httplib2
+google-auth-oauthlib
