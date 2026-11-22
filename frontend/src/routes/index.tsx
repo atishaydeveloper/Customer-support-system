@@ -1,0 +1,65 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowRight, BookOpen, Building2, GitBranch, MessagesSquare } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ChatBubble } from "@/components/support/ChatBubble";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Relay — AI customer support for any company" },
+      { name: "description", content: "Upload your knowledge base, set your company details, and give customers a support assistant that knows when to hand over." },
+      { property: "og:title", content: "Relay — AI customer support for any company" },
+      { property: "og:description", content: "Your knowledge base, turned into a support desk that knows when to hand over." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: Index,
+});
+
+const flow = [
+  { icon: MessagesSquare, t: "Understand", d: "Classifies the request and reads screenshots." },
+  { icon: GitBranch, t: "Reason", d: "Tracks what's known, what's missing and how serious it is." },
+  { icon: BookOpen, t: "Answer from your docs", d: "Searches your knowledge base and cites sources." },
+  { icon: Building2, t: "Hand over", d: "Emails your team with the full case when needed." },
+];
+
+function Index() {
+  return (
+    <div className="min-h-screen paper-grain">
+      <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
+        <span className="font-display text-2xl font-semibold">Relay<span className="text-accent">.</span></span>
+        <nav className="flex gap-2">
+          <Button variant="ghost" asChild><Link to="/support">Customer view</Link></Button>
+          <Button asChild><Link to="/admin">Admin console</Link></Button>
+        </nav>
+      </header>
+      <main className="mx-auto max-w-6xl px-6 pb-24 pt-12">
+        <p className="eyebrow mb-5">AI customer support · multi-company</p>
+        <h1 className="max-w-3xl text-5xl leading-[1.05] md:text-7xl">
+          Your knowledge base, <em className="text-primary">turned into</em> a support desk.
+        </h1>
+        <p className="mt-6 max-w-xl text-lg text-muted-foreground">
+          Upload a company's documents, set its name and contact details, and customers get answers grounded in real policy — with a clean handover when a person is needed.
+        </p>
+        <div className="mt-8 flex flex-wrap gap-3">
+          <Button size="lg" asChild><Link to="/support">Try the customer chat <ArrowRight className="h-4 w-4" /></Link></Button>
+          <Button size="lg" variant="outline" asChild><Link to="/admin">Open admin console</Link></Button>
+        </div>
+        <div className="mt-20 grid gap-px overflow-hidden rounded-2xl border bg-border md:grid-cols-4">
+          {flow.map((f, i) => (
+            <div key={f.t} className="bg-card p-6">
+              <div className="mb-6 flex items-center justify-between">
+                <f.icon className="h-5 w-5 text-primary" />
+                <span className="font-mono text-xs text-muted-foreground">0{i + 1}</span>
+              </div>
+              <h3 className="text-xl">{f.t}</h3>
+              <p className="mt-2 text-sm text-muted-foreground">{f.d}</p>
+            </div>
+          ))}
+        </div>
+      </main>
+      <ChatBubble />
+    </div>
+  );
+}

@@ -13,13 +13,15 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.graph.message import add_messages
 from langchain_core.messages import HumanMessage, AIMessage
-from .llm import invoke_llm, invoke_reasoner, solution_model, image_analyser, invoke_structured_llm
+from .llm import invoke_llm, invoke_llm_streaming, invoke_reasoner, solution_model, image_analyser, invoke_structured_llm
 from .mail import send_email
 from .utils import verify_email, verify_name, load_prompt, image_encoder
 from .knowledge_base.rag import search_documents
 from .retrieval.evidence import main as retrieve_evidence_sheet, EvidenceSheet, apply_curator_assessment
+from .retrieval.search import search_docs
 from customer_support.schemas.solution_curator import SolutionCuratorOutput
 from customer_support.schemas.retrieval_query import RetrievalQueryOutput
+from langgraph.config import get_stream_writer
 
 load_dotenv()
 
@@ -37,6 +39,11 @@ class State(TypedDict):
     # Customer-visible conversation
     messages: Annotated[list, add_messages]
     artifacts: list
+
+    # Unified input for the latest customer turn
+    customer_input: dict
+
+    original_customer_input: dict
 
     # Internal agent context
     context: list
@@ -139,33 +146,75 @@ def get_customer_input(state: State) -> dict:
 
 def intent_classifier(state: State) -> dict:
 
-    query = state["messages"][-1].content
+    customer_input = state.get("customer_input", {})
+
+    query = (
+        customer_input.get("combined_text")
+        or state["messages"][-1].content
+    )
+
+    if not query or not query.strip():
+        raise ValueError(
+            "Customer input is empty. Cannot classify intent."
+        )
 
     prompt = f"""
-    Classify the customer's query into exactly one of these categories:
+        Classify the customer's query into exactly one of these categories:
 
-    1. Billing
-    2. Technical Support
-    3. General Inquiry
+        1. Billing
+        2. Technical Support
+        3. General Inquiry
 
-    Definitions:
-    - Billing: Payments, refunds, invoices, orders, subscriptions,
-      transaction failures, and payment-related issues.
-    - Technical Support: Login problems, account access, website errors,
-      application issues, and technical difficulties.
-    - General Inquiry: General questions about products, services,
-      policies, and website information.
+        Classification Rules:
 
-    Customer Query:
-    {query}
+        - Billing:
+        Actual billing-related problems that require investigation or action.
+        Examples:
+        - Payment failed or was deducted but order was not confirmed.
+        - Refund has not been received.
+        - Invoice contains an incorrect charge.
+        - Subscription payment failed.
+        - Customer disputes a transaction.
 
-    Return ONLY valid JSON in this format:
+        - Technical Support:
+        Problems involving login, account access, website errors,
+        application functionality, or technical difficulties.
+        Examples:
+        - Customer cannot log in.
+        - Website displays an error.
+        - Application feature is not working.
 
-    {{
-        "intent": "Billing",
-        "reasoning": "The customer is reporting a failed payment."
-    }}
+        - General Inquiry:
+        Questions seeking information about products, services, policies,
+        procedures, pricing, payment options, or website information.
+        This includes general billing and payment-related questions
+        that do not report an actual problem.
+        Examples:
+        - What payment methods do you accept?
+        - What is your refund policy?
+        - How long does delivery take?
+        - What subscription plans are available?
+
+        Important Classification Rules:
+        - Classify based on the customer's actual intent, not isolated keywords.
+        - Mentioning payments, refunds, invoices, or subscriptions does not
+        automatically make a query Billing.
+        - If the customer is asking for information, classify it as
+        General Inquiry.
+        - If the customer reports a problem requiring investigation or
+        resolution, classify it as Billing or Technical Support.
+
+        Customer Query:
+        {query}
+
+        Return ONLY valid JSON in this format:
+
+        {{
+            "intent": "General Inquiry",
+            "reasoning": "The customer is asking for information about accepted payment methods."
+        }}
     """
+
     response = invoke_llm(prompt)
 
     result = json.loads(response)
@@ -227,17 +276,43 @@ def router(state: State) -> str:
 def general_inquiry_handler(state: State) -> dict:
     print("Handling general inquiry...")
 
-    query = state["messages"][-1].content
+    customer_input = state.get("customer_input", {})
+
+    query = (
+        customer_input.get("combined_text")
+        or state["messages"][-1].content
+    )
+
+    if not query or not query.strip():
+        raise ValueError(
+            "Customer input is empty. Cannot process general inquiry."
+        )
+
+    print(
+        f"[DEBUG] General inquiry input: "
+        f"content_length={len(query)}, "
+        f"message_count={len(state.get('messages', []))}, "
+        f"has_image_analysis={bool(customer_input.get('image_analysis'))}"
+    )
+
     context = state.get("context", [])
 
-    retrieve_context = search_documents.invoke({
-        "query": query
-    })
+    retrieve_context = search_docs(query)
+
     prompt = f"Customer Name: {state['name']}\nCustomer Conversation context: {context}\nLatest Customer Query: {query}\nRetrieved Company Documentation: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in the company's internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for the company's products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
 
-    response = invoke_llm(prompt)
+    writer = get_stream_writer()
+
+    response = invoke_llm_streaming(
+        prompt,
+        stream_callback=lambda delta: writer({
+            "type": "token",
+            "content": delta
+        })
+    )
 
     print(f"Assistant: {response}")
+
     return {
         "messages": [AIMessage(content=response)],
         "context": context + [
@@ -477,18 +552,33 @@ def build_solution_curator_prompt(
     )
 
     # 2. Extract the original customer query
-    customer_query = next(
-        (
-            message["content"]
-            for message in messages
-            if message["role"] == "user"
-        ),
-        None
+
+    original_customer_input = state.get(
+        "original_customer_input", {}
     )
+
+    customer_query = (
+        original_customer_input.get("combined_text", "").strip()
+    )
+
+    # Backward compatibility for existing states
+    if not customer_query:
+        customer_query = next(
+            (
+                message["content"].strip()
+                for message in messages
+                if (
+                    message["role"] == "user"
+                    and isinstance(message.get("content"), str)
+                    and message["content"].strip()
+                )
+            ),
+            None
+        )
 
     if not customer_query:
         raise ValueError(
-            "Customer query not found in conversation."
+            "Original customer input not found in conversation."
         )
 
     # 3. Prepare structured Reasoner assessment
@@ -702,19 +792,33 @@ def build_retrieval_query_prompt(state: State) -> str:
         state.get("messages", [])
     )
 
-    # 2. Extract the original customer query
-    customer_query = next(
-        (
-            message["content"]
-            for message in messages
-            if message["role"] == "user"
-        ),
-        None
+    # 2. Extract the original customer input
+    original_customer_input = state.get(
+        "original_customer_input", {}
     )
+
+    customer_query = (
+        original_customer_input.get("combined_text", "").strip()
+    )
+
+    # Backward compatibility for existing states
+    if not customer_query:
+        customer_query = next(
+            (
+                message["content"].strip()
+                for message in messages
+                if (
+                    message["role"] == "user"
+                    and isinstance(message.get("content"), str)
+                    and message["content"].strip()
+                )
+            ),
+            None
+        )
 
     if not customer_query:
         raise ValueError(
-            "Customer query not found in conversation."
+            "Original customer input not found in conversation."
         )
 
     # 3. Collect relevant structured context
@@ -922,18 +1026,30 @@ def solution_builder(state: State) -> dict:
         state.get("messages", [])
     )
 
-    # 2. Extract the latest customer query
-    query = next(
-        (
-            message["content"]
-            for message in reversed(conversation)
-            if message["role"] == "user"
-        ),
-        None
+    # 2. Extract the latest customer input
+    customer_input = state.get("customer_input", {})
+
+    query = (
+        customer_input.get("combined_text", "").strip()
     )
 
+    # Backward compatibility for existing states
     if not query:
-        raise ValueError("Customer query not found.")
+        query = next(
+            (
+                message["content"].strip()
+                for message in reversed(conversation)
+                if (
+                    message["role"] == "user"
+                    and isinstance(message.get("content"), str)
+                    and message["content"].strip()
+                )
+            ),
+            None
+        )
+
+    if not query:
+        raise ValueError("Latest customer input not found.")
 
     # 3. Retrieve the assessed Evidence Sheet
     evidence_sheet = state.get("evidence_sheet")
@@ -999,8 +1115,16 @@ def solution_builder(state: State) -> dict:
         )
     )
 
-    # 7. Invoke the LLM
-    response = invoke_llm(prompt)
+    # 7. Stream the LLM response
+    writer = get_stream_writer()
+
+    response = invoke_llm_streaming(
+        prompt,
+        stream_callback=lambda delta: writer({
+            "type": "token",
+            "content": delta
+        })
+    )
 
     if not isinstance(response, str) or not response.strip():
         raise ValueError(

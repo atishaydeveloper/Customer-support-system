@@ -260,6 +260,24 @@ EVALUATION_QUERIES = [
     "Can I cancel an order that has already been shipped?",
 ]
 
+def search_docs(query):
+    search_client = create_search_client()
+    embedding_client = create_embedding_client()
+
+    query_embedding = embed_query(
+        embedding_client,
+        query
+    )
+
+    semantic_res = semantic_search(
+        search_client,
+        query,
+        query_embedding,
+        top_k=5
+    )
+
+    return semantic_res
+
 def evaluate_retrieval(search_client, embedding_client):
 
     for index, query in enumerate(EVALUATION_QUERIES, start=1):

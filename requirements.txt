@@ -10,6 +10,8 @@ openai
 azure-ai-inference
 azure-search-documents
 azure-core
+azure-identity
+azure-ai-projects
 
 # Document processing
 pymupdf4llm
@@ -31,3 +33,17 @@ google-api-python-client
 google-auth
 google-auth-httplib2
 google-auth-oauthlib
+
+#frontend
+fastapi
+uvicorn[standard]
+python-multipart
+
+email-validator
+
+langgraph-checkpoint-postgres
+psycopg[binary,pool]
+
+httpx
+supabase==2.34.1
+python-multipart==0.0.34

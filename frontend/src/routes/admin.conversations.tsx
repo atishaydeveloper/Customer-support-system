@@ -1,0 +1,108 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { Image as ImageIcon } from "lucide-react";
+import { PageHeader } from "@/components/admin/PageHeader";
+import { ActionBadge, SeverityBadge } from "@/components/admin/badges";
+import { Badge } from "@/components/ui/badge";
+import { conversations } from "@/lib/mock-data";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/admin/conversations")({
+  head: () => ({ meta: [
+    { title: "Conversations — Relay" },
+    { name: "description", content: "Review Relay customer conversations and support case details." },
+    { property: "og:title", content: "Conversations — Relay" },
+    { property: "og:description", content: "Review Relay customer conversations and support case details." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+  ] }),
+  validateSearch: (s: Record<string, unknown>): { id?: string } => (typeof s["id"] === "string" ? { id: s["id"] } : {}),
+  component: Conversations,
+});
+
+const filters = ["All", "Escalated", "Open", "Resolved"] as const;
+
+function Conversations() {
+  const { id } = Route.useSearch();
+  const [filter, setFilter] = useState<(typeof filters)[number]>("All");
+  const list = conversations.filter((c) =>
+    filter === "All" ? true : filter === "Escalated" ? c.escalated : filter === "Open" ? c.resolution === "unresolved" : c.resolution === "resolved");
+  const sel = conversations.find((c) => c.id === id) ?? list[0] ?? conversations[0]!;
+
+  return (
+    <>
+      <PageHeader eyebrow="Inbox" title="Conversations">
+        <div className="flex rounded-lg border bg-card p-1">
+          {filters.map((f) => (
+            <button key={f} onClick={() => setFilter(f)} className={cn("rounded-md px-3 py-1.5 text-sm", filter === f ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>{f}</button>
+          ))}
+        </div>
+      </PageHeader>
+      <div className="grid gap-6 lg:grid-cols-[260px_1fr] 2xl:grid-cols-[300px_1fr_320px]">
+        <ul className="space-y-2">
+          {list.map((c) => (
+            <li key={c.id}>
+              <Link to="/admin/conversations" search={{ id: c.id }}
+                className={cn("block rounded-xl border bg-card p-4 transition hover:border-primary", sel.id === c.id && "border-primary shadow-soft")}>
+                <div className="flex items-center justify-between"><span className="font-medium">{c.customer}</span><span className="text-xs text-muted-foreground">{c.updated}</span></div>
+                <p className="mt-1 truncate text-sm text-muted-foreground">{c.subject}</p>
+                <div className="mt-3 flex gap-1.5"><Badge variant="outline" className="font-normal">{c.intent}</Badge><SeverityBadge s={c.severity} /></div>
+              </Link>
+            </li>
+          ))}
+        </ul>
+
+        <section className="flex min-h-[520px] flex-col rounded-xl border bg-paper">
+          <div className="border-b p-5">
+            <div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground">{sel.id}</span>{sel.escalated && <Badge variant="danger">Escalated</Badge>}</div>
+            <h2 className="mt-1 text-2xl">{sel.subject}</h2>
+            <p className="text-sm text-muted-foreground">{sel.customer} · {sel.email}</p>
+          </div>
+          <div className="flex-1 space-y-4 p-5">
+            {sel.messages.map((m, i) => (
+              <div key={i} className={cn("flex", m.role === "customer" ? "justify-start" : "justify-end")}>
+                <div className={cn("max-w-[80%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed", m.role === "customer" ? "rounded-bl-md bg-card border" : "rounded-br-md bg-ink text-ink-foreground")}>
+                  {m.text.includes("Screenshot") && <span className="mb-1 flex items-center gap-1 text-xs opacity-70"><ImageIcon className="h-3 w-3" /> screenshot.png</span>}
+                  {m.text}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <aside className="space-y-4 lg:col-span-2 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0 2xl:col-span-1 2xl:block 2xl:space-y-4">
+          <Panel title="Case state">
+            <Row k="Intent" v={sel.intent} />
+            <Row k="Severity" v={<SeverityBadge s={sel.severity} />} />
+            <Row k="Next action" v={<ActionBadge a={sel.action} />} />
+            <Row k="Resolution" v={<span className="capitalize">{sel.resolution}</span>} />
+            <Row k="Satisfaction" v={<span className="capitalize">{sel.satisfaction}</span>} />
+          </Panel>
+          <Panel title="Reasoning"><p className="text-sm leading-relaxed text-muted-foreground">{sel.reasoning}</p></Panel>
+          <Panel title="Collected">
+            <ul className="space-y-1 text-sm">{sel.collected.map((x) => <li key={x}>• {x}</li>)}</ul>
+            {sel.gaps.length > 0 && (<><p className="eyebrow mt-3 mb-1">Still needed</p><ul className="space-y-1 text-sm text-destructive">{sel.gaps.map((x) => <li key={x}>• {x}</li>)}</ul></>)}
+          </Panel>
+          {sel.searchQuery && (
+            <Panel title="Evidence">
+              <p className="mb-3 rounded-md bg-muted px-2 py-1.5 font-mono text-xs">“{sel.searchQuery}”</p>
+              <ul className="space-y-2">{sel.evidence?.map((e) => (
+                <li key={e.section} className="rounded-lg border bg-card p-2.5 text-sm">
+                  <div className="flex items-center justify-between gap-2"><span className="font-medium">{e.doc}</span><Badge variant={e.relevance === "high" ? "success" : "warning"} className="font-normal">{e.relevance}</Badge></div>
+                  <p className="mt-0.5 font-mono text-xs text-muted-foreground">{e.section} · p.{e.pages}</p>
+                </li>))}
+              </ul>
+            </Panel>
+          )}
+        </aside>
+      </div>
+    </>
+  );
+}
+
+function Panel({ title, children }: { title: string; children: React.ReactNode }) {
+  return <div className="rounded-xl border bg-card p-4 shadow-soft"><p className="eyebrow mb-3">{title}</p>{children}</div>;
+}
+function Row({ k, v }: { k: string; v: React.ReactNode }) {
+  return <div className="flex items-center justify-between py-1 text-sm"><span className="text-muted-foreground">{k}</span><span>{v}</span></div>;
+}
