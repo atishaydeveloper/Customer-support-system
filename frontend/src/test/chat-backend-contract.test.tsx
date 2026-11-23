@@ -155,7 +155,7 @@ describe("customer chat backend behavior", () => {
     sendEvent("token", { content: "It arrives tomorrow." });
     sendEvent("complete", { status: "completed", requires_input: false });
     await screen.findByText("It arrives tomorrow.");
-    await waitFor(() => expect(screen.queryByPlaceholderText("Describe your issue…")).toBeNull());
+    await waitFor(() => expect(screen.getByPlaceholderText("Describe your issue…")).toBeEnabled());
     expect(startConversation).not.toHaveBeenCalled();
     expect(continueConversation).not.toHaveBeenCalled();
   });
@@ -180,15 +180,49 @@ describe("customer chat backend behavior", () => {
     expect(continueConversation).not.toHaveBeenCalled();
   });
 
-  it("stops offering continuation after a completed backend turn", async () => {
+  it("keeps offering input to allow subsequent requests after a completed backend turn", async () => {
     vi.mocked(startConversation).mockResolvedValue({ ok: true, data: { conversation_id: "case-a", status: "completed", requires_input: false, message: "Your order was delivered." } });
+    vi.mocked(continueConversation).mockResolvedValue({ ok: true, data: { conversation_id: "case-a", status: "completed", requires_input: false, message: "Refund processed." } });
     render(<ChatPanel />);
     fireEvent.change(screen.getByPlaceholderText("Describe your issue…"), { target: { value: "Where is order A?" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(screen.queryByPlaceholderText("Describe your issue…")).toBeNull());
+    await screen.findByText("Your order was delivered.");
+    await waitFor(() => expect(screen.getByPlaceholderText("Describe your issue…")).toBeEnabled());
     expect(startConversation).toHaveBeenCalledWith({ data: { token: "test-customer-token", message: "Where is order A?", image: null } });
     expect(continueConversation).not.toHaveBeenCalled();
     expect(localStorage.getItem(conversationStoreKey("customer-a"))).toBe("case-a");
+
+    // The user can now send another request in the same conversation:
+    fireEvent.change(screen.getByPlaceholderText("Describe your issue…"), { target: { value: "I need a refund" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Refund processed.");
+    expect(continueConversation).toHaveBeenCalledWith({ data: { token: "test-customer-token", conversation_id: "case-a", message: "I need a refund", image: null } });
+  });
+
+  it("keeps offering input to allow subsequent requests even after escalation", async () => {
+    vi.mocked(startConversation).mockResolvedValue({ ok: true, data: { conversation_id: "case-esc", status: "escalated", requires_input: false, message: "Your issue has been escalated to our Technical Support Team." } });
+    vi.mocked(continueConversation).mockResolvedValue({ ok: true, data: { conversation_id: "case-esc", status: "completed", requires_input: false, message: "Our hours are 9 AM to 6 PM." } });
+    render(<ChatPanel />);
+    fireEvent.change(screen.getByPlaceholderText("Describe your issue…"), { target: { value: "Please escalate to tech support" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Passed to our support team");
+    await waitFor(() => expect(screen.getByPlaceholderText("Describe your issue…")).toBeEnabled());
+    expect(startConversation).toHaveBeenCalledWith({ data: { token: "test-customer-token", message: "Please escalate to tech support", image: null } });
+
+    // The user can continue chatting in the same conversation after escalation:
+    fireEvent.change(screen.getByPlaceholderText("Describe your issue…"), { target: { value: "What are your support hours?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Our hours are 9 AM to 6 PM.");
+    expect(continueConversation).toHaveBeenCalledWith({ data: { token: "test-customer-token", conversation_id: "case-esc", message: "What are your support hours?", image: null } });
+  });
+
+  it("stops offering continuation when conversation is closed", async () => {
+    vi.mocked(startConversation).mockResolvedValue({ ok: true, data: { conversation_id: "case-closed", status: "closed", requires_input: false, message: "This case has been closed." } });
+    render(<ChatPanel />);
+    fireEvent.change(screen.getByPlaceholderText("Describe your issue…"), { target: { value: "Close my ticket" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("This conversation has ended.");
+    await waitFor(() => expect(screen.queryByPlaceholderText("Describe your issue…")).toBeNull());
   });
 
   it("keeps the saved conversation during outages and retries restoration, not a POST", async () => {

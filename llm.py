@@ -117,17 +117,19 @@ def invoke_reasoner(prompt, image_path=None):
 
     return response.output_text
 
-def invoke_structured_llm(prompt, output_model):
+def invoke_structured_llm(prompt, output_model, instructions=None):
 
-    response = openai_client.responses.parse(
-        model="gpt-5-mini-1",
-
-        instructions=(
+    if instructions is None:
+        instructions = (
             "You are an evidence assessment component "
             "for Crackers customer support. "
             "Follow the provided assessment instructions strictly. "
             "Return only the structured output matching the supplied schema."
-        ),
+        )
+
+    response = openai_client.responses.parse(
+        model="gpt-5-mini-1",
+        instructions=instructions,
 
         input=[
             {

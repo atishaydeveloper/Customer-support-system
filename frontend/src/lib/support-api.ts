@@ -21,9 +21,12 @@ export function isEscalated(status: string) {
   return /escalat/i.test(status);
 }
 
-// The FastAPI continuation endpoint only resumes a paused LangGraph turn.
-export function canContinueConversation(status: string, requiresInput?: boolean): boolean {
-  return !isEscalated(status) && status === "awaiting_input" && requiresInput !== false;
+// Relay multi-request architecture: A conversation can continue across multiple requests.
+// Both completed and escalated requests yield precontext and allow new requests to be routed within the same conversation.
+// Only explicitly closed or archived conversations prevent further automated chat turns.
+export function canContinueConversation(status: string, _requiresInput?: boolean): boolean {
+  if (status === "closed" || status === "archived") return false;
+  return true;
 }
 
 export function conversationStoreKey(userId: string): string {

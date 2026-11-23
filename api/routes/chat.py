@@ -279,7 +279,7 @@ async def continue_chat(
         return continue_conversation(
             request=request,
             pool=http_request.app.state.db_pool,
-            user_id=current_user["id"],
+            current_user=current_user,
             image_bytes=image_bytes,
             image_content_type=image_content_type,
         )
@@ -327,7 +327,7 @@ async def continue_conversation_stream(
         event_generator = stream_continue_conversation(
             request=request,
             pool=http_request.app.state.db_pool,
-            user_id=current_user["id"],
+            current_user=current_user,
             image_bytes=image_bytes,
             image_content_type=image_content_type,
         )

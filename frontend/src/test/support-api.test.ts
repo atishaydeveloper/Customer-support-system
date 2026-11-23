@@ -15,13 +15,15 @@ describe("support api mapping", () => {
   it("distinguishes an expired session from denied ownership", () => {
     expect(friendlyError(401, "")).not.toBe(friendlyError(403, ""));
   });
-  it("allows continuation only while the backend awaits customer input", () => {
+  it("allows continuation across completed requests, interrupts, and escalations, only ending on closed or archived", () => {
     expect(canContinueConversation("awaiting_input", true)).toBe(true);
     expect(canContinueConversation("awaiting_input")).toBe(true);
-    expect(canContinueConversation("awaiting_input", false)).toBe(false);
-    expect(canContinueConversation("completed", false)).toBe(false);
-    expect(canContinueConversation("escalated", false)).toBe(false);
-    expect(canContinueConversation("active")).toBe(false);
+    expect(canContinueConversation("completed", false)).toBe(true);
+    expect(canContinueConversation("completed")).toBe(true);
+    expect(canContinueConversation("active")).toBe(true);
+    expect(canContinueConversation("escalated")).toBe(true);
+    expect(canContinueConversation("closed")).toBe(false);
+    expect(canContinueConversation("archived")).toBe(false);
   });
   it("keeps saved conversation references separate for different customers", () => {
     expect(conversationStoreKey("user-a")).not.toBe(conversationStoreKey("user-b"));

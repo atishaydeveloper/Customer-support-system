@@ -148,9 +148,10 @@ def intent_classifier(state: State) -> dict:
 
     customer_input = state.get("customer_input", {})
 
+    messages = state.get("messages") or []
     query = (
         customer_input.get("combined_text")
-        or state["messages"][-1].content
+        or (messages[-1].content if messages else "")
     )
 
     if not query or not query.strip():
@@ -278,9 +279,10 @@ def general_inquiry_handler(state: State) -> dict:
 
     customer_input = state.get("customer_input", {})
 
+    messages = state.get("messages") or []
     query = (
         customer_input.get("combined_text")
-        or state["messages"][-1].content
+        or (messages[-1].content if messages else "")
     )
 
     if not query or not query.strip():
@@ -1592,6 +1594,99 @@ def technical_support_handler(state: State) -> dict:
                 "email_sent": True
             }
         ]
+    }
+
+
+def generate_precontext(state: State) -> dict:
+
+    original_query = state.get("original_customer_input", {})
+    intent_type = state.get("intent", "Unknown")
+
+    messages = state.get("messages", [])
+    context = state.get("context", [])
+
+    # Serialize customer-visible conversation.
+    conversation = []
+
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            role = "Customer"
+        elif isinstance(message, AIMessage):
+            role = "Assistant"
+        else:
+            continue
+
+        content = message.content
+
+        if isinstance(content, str):
+            conversation.append({
+                "role": role,
+                "message": content
+            })
+
+    # Extract structured workflow outcome.
+    workflow_outcome = {
+        "status": state.get("status"),
+        "resolution_status": state.get("resolution_status"),
+        "escalation": state.get("escalation")
+    }
+
+    prompt = f"""
+You are responsible for generating concise, informative memory
+summaries for a customer-support system.
+
+You are given the completed interaction from a previous workflow.
+
+ORIGINAL CUSTOMER QUERY:
+{original_query}
+
+CLASSIFIED INTENT:
+{intent_type}
+
+CUSTOMER-VISIBLE CONVERSATION:
+{json.dumps(conversation, indent=2, ensure_ascii=False)}
+
+INTERNAL WORKFLOW CONTEXT:
+{json.dumps(context, indent=2, ensure_ascii=False)}
+
+FINAL WORKFLOW OUTCOME:
+{json.dumps(workflow_outcome, indent=2, ensure_ascii=False)}
+
+YOUR TASK:
+
+Generate a concise but informative summary that can be used as
+historical context when the customer submits a new request.
+
+Preserve the following information where applicable:
+
+1. What the customer originally asked or reported.
+2. Relevant products, services, features, and entities mentioned.
+3. Important confirmed findings and facts.
+4. Troubleshooting actions actually performed.
+5. Solutions communicated to the customer.
+6. Whether the issue was resolved, escalated, or remains unresolved.
+7. Important outstanding information.
+
+IMPORTANT RULES:
+
+- Distinguish confirmed facts from assumptions.
+- Do not describe suggested actions as completed actions.
+- Do not assume an issue was resolved unless this is confirmed.
+- Preserve important details that could help a future workflow.
+- Exclude irrelevant conversational details.
+- Do not reproduce internal reasoning or private chain-of-thought.
+- Do not include passwords, credentials, or unnecessary personal information.
+- Keep the summary concise and self-contained.
+
+Return ONLY the summary text. Do not return JSON or additional commentary.
+"""
+
+    response = invoke_llm(prompt=prompt)
+
+    return {
+        "original_query": original_query,
+        "intent": intent_type,
+        "summary": response.strip()
     }
 
 builder = StateGraph(State)

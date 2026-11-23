@@ -12,8 +12,11 @@ from langgraph.checkpoint.postgres import PostgresSaver
 
 from customer_support.api.routes.chat import router as chat_router
 from customer_support.api.services import graph as graph_service
+from customer_support.api.middleware.rate_limit import RateLimitMiddleware
+from customer_support.api.utils.logging import setup_structured_logging
 
 load_dotenv()
+setup_structured_logging(json_format=False)
 
 
 @asynccontextmanager
@@ -27,7 +30,8 @@ async def lifespan(app: FastAPI):
     pool = ConnectionPool(
         conninfo=database_url,
         min_size=1,
-        max_size=5,
+        max_size=10,
+        timeout=10.0,
         kwargs={
             "autocommit": True,
             "prepare_threshold": 0,
@@ -76,6 +80,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+app.add_middleware(RateLimitMiddleware, requests_per_minute=120)
 
 app.include_router(chat_router)
 

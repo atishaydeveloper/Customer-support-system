@@ -1,6 +1,9 @@
 import json
-
+import logging
 import traceback
+from typing import Any
+
+logger = logging.getLogger("relay.chat_service")
 
 def _format_sse(event: str, data: dict) -> str:
     return (
@@ -29,12 +32,57 @@ from customer_support.api.services.ownership_service import (
     update_conversation_metadata,
     get_conversation_metadata,
 )
+from customer_support.api.services.request_service import (
+    create_request,
+    update_request,
+    get_processing_requests,
+    get_request_by_idempotency_key,
+    reap_stale_processing_requests,
+)
+from customer_support.api.services.precontext_service import (
+    precontext,
+    save_precontext,
+    get_conversation_precontext,
+)
+from customer_support.api.services.message_service import (
+    save_messages,
+    get_conversation_messages,
+    get_last_assistant_message_for_request,
+)
 from customer_support.api.services.storage_service import (
     create_image_signed_url,
 )
 from customer_support.api.services.image_processing_service import (
     process_uploaded_image,
 )
+from customer_support.api.services.request_router import (
+    route_conversation_message,
+    RouterDecision,
+)
+
+
+def _resolve_user_info(
+    current_user: dict | None,
+    user_id: str | None,
+) -> tuple[str, str, str]:
+    resolved_id = user_id
+    email = "customer@example.com"
+    name = "Customer"
+
+    if current_user:
+        resolved_id = current_user.get("id") or resolved_id
+        email = current_user.get("email") or email
+        user_meta = current_user.get("user_metadata") or {}
+        name = (
+            user_meta.get("full_name")
+            or user_meta.get("name")
+            or name
+        )
+
+    if not resolved_id:
+        raise ValueError("User identification is missing.")
+
+    return resolved_id, email, name
 
 
 def _build_customer_input(
@@ -146,11 +194,30 @@ def api_wait_for_customer(state: dict) -> dict:
     }
 
 
-def _get_config(conversation_id: str) -> dict:
+def _get_config(
+    thread_id: str,
+    conversation_id: str | None = None,
+    user_id: str | None = None,
+    tags: list[str] | None = None,
+) -> dict:
+    metadata: dict[str, Any] = {
+        "request_id": thread_id,
+    }
+    if conversation_id:
+        metadata["conversation_id"] = conversation_id
+    if user_id:
+        metadata["user_id"] = user_id
+
+    run_tags = ["relay", "customer_support"]
+    if tags:
+        run_tags.extend(tags)
+
     return {
-        "configurable":{
-            "thread_id": conversation_id
-        }
+        "configurable": {
+            "thread_id": thread_id,
+        },
+        "metadata": metadata,
+        "tags": run_tags,
     }
 
 def _build_chat_response(
@@ -194,6 +261,45 @@ def _build_chat_response(
         requires_input=False,
     )
 
+def _extract_persistable_messages(
+    messages: list,
+) -> list[dict]:
+    """
+    Extract customer-visible messages from LangGraph state.
+    """
+
+    persistable_messages = []
+
+    for message in messages:
+
+        if isinstance(message, HumanMessage):
+            role = "user"
+
+        elif isinstance(message, AIMessage):
+            role = "assistant"
+
+        else:
+            continue
+
+        content = message.content
+
+        if not isinstance(content, str):
+            content = str(content)
+
+        storage_path = (
+            message.additional_kwargs.get("storage_path")
+            if role == "user"
+            else None
+        )
+
+        persistable_messages.append({
+            "role": role,
+            "content": content,
+            "storage_path": storage_path,
+        })
+
+    return persistable_messages
+
 def _save_conversation_metadata(
     pool,
     conversation_id: str,
@@ -214,6 +320,40 @@ def _save_conversation_metadata(
         status=response.status,
         last_message_preview=preview,
     )
+
+def _save_request_precontext(
+    pool,
+    user_id: str,
+    conversation_id: str,
+    request_id: str,
+    state: dict,
+    status: str,
+) -> None:
+    """
+    Generate and persist historical context for terminal requests.
+    """
+
+    if status not in ("completed", "escalated"):
+        return
+
+    try:
+        data = precontext(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            request_id=request_id,
+            state=state,
+        )
+
+        save_precontext(
+            pool=pool,
+            data=data,
+        )
+
+    except Exception as exc:
+        # Precontext generation must not invalidate a successful
+        # customer-facing workflow execution.
+        print(f"Precontext generation failed: {exc}")
+        traceback.print_exc()
 
 def start_conversation(
     request: StartConversationRequest,
@@ -318,18 +458,69 @@ def start_conversation(
         "customer_effort": "moderate",
     }
 
-    result = api_graph.invoke(
-        initial_state,
-        config=_get_config(conversation_id),
+    request_id = create_request(
+        pool=pool,
+        conversation_id=conversation_id,
+        original_query=initial_state["original_customer_input"],
+        idempotency_key=getattr(request, "idempotency_key", None),
     )
+
+    try:
+        result = api_graph.invoke(
+            initial_state,
+            config=_get_config(request_id),
+        )
+    except Exception:
+        update_request(
+            pool=pool,
+            request_id=request_id,
+            status="failed",
+        )
+        raise
 
     response = _build_chat_response(conversation_id, result)
 
-    _save_conversation_metadata(
-        pool=pool,
-        conversation_id=conversation_id,
-        response=response,
+    persistable_messages = _extract_persistable_messages(
+        result.get("messages", [])
     )
+
+    try:
+        save_messages(
+            pool=pool,
+            conversation_id=conversation_id,
+            request_id=request_id,
+            messages=persistable_messages,
+        )
+
+        update_request(
+            pool=pool,
+            request_id=request_id,
+            status=response.status,
+            intent=result.get("intent"),
+        )
+
+        _save_request_precontext(
+            pool=pool,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            request_id=request_id,
+            state=result,
+            status=response.status,
+        )
+
+        _save_conversation_metadata(
+            pool=pool,
+            conversation_id=conversation_id,
+            response=response,
+        )
+    except Exception as exc:
+        print(f"Failed to persist state for request {request_id}: {exc}")
+        update_request(
+            pool=pool,
+            request_id=request_id,
+            status="failed",
+        )
+        raise
 
     return response
 
@@ -441,7 +632,14 @@ def stream_start_conversation(
         "customer_effort": "moderate",
     }
 
-    config = _get_config(conversation_id)
+    request_id = create_request(
+        pool=pool,
+        conversation_id=conversation_id,
+        original_query=initial_state["original_customer_input"],
+        idempotency_key=getattr(request, "idempotency_key", None),
+    )
+
+    config = _get_config(request_id)
 
     def event_generator():
 
@@ -497,11 +695,43 @@ def stream_start_conversation(
                 result,
             )
 
-            _save_conversation_metadata(
-                pool=pool,
-                conversation_id=conversation_id,
-                response=response,
+            persistable_messages = _extract_persistable_messages(
+                result.get("messages", [])
             )
+
+            try:
+                save_messages(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    request_id=request_id,
+                    messages=persistable_messages,
+                )
+
+                update_request(
+                    pool=pool,
+                    request_id=request_id,
+                    status=response.status,
+                    intent=result.get("intent"),
+                )
+
+                _save_request_precontext(
+                    pool=pool,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    request_id=request_id,
+                    state=result,
+                    status=response.status,
+                )
+
+                _save_conversation_metadata(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    response=response,
+                )
+            except Exception as persist_exc:
+                print(f"Failed to persist state for streamed request {request_id}: {persist_exc}")
+                update_request(pool=pool, request_id=request_id, status="failed")
+                raise
 
             if response.requires_input:
 
@@ -536,7 +766,42 @@ def stream_start_conversation(
                 },
             )
 
+        except GeneratorExit:
+            # Client disconnected from SSE stream. Finalize state so request is not left abandoned.
+            try:
+                snapshot = api_graph.get_state(config)
+                if snapshot and snapshot.values:
+                    interrupts = [
+                        interrupt
+                        for task in getattr(snapshot, "tasks", [])
+                        for interrupt in getattr(task, "interrupts", [])
+                    ]
+                    status = "awaiting_input" if interrupts else (snapshot.values.get("status") or "completed")
+                    update_request(pool=pool, request_id=request_id, status=status)
+                    _save_conversation_metadata(
+                        pool=pool,
+                        conversation_id=conversation_id,
+                        response=ChatResponse(
+                            conversation_id=conversation_id,
+                            status=status,
+                            message=None,
+                            requires_input=(status == "awaiting_input"),
+                        ),
+                    )
+                else:
+                    update_request(pool=pool, request_id=request_id, status="failed")
+            except Exception:
+                try:
+                    update_request(pool=pool, request_id=request_id, status="failed")
+                except Exception:
+                    pass
+            raise
+
         except Exception as exc:
+            try:
+                update_request(pool=pool, request_id=request_id, status="failed")
+            except Exception:
+                pass
             # Log the full traceback for backend debugging.
             print(f"Error while streaming conversation: {exc}")
             traceback.print_exc()
@@ -554,51 +819,277 @@ def stream_start_conversation(
 def continue_conversation(
     request: ContinueConversationRequest,
     pool,
-    user_id: str,
     *,
+    user_id: str | None = None,
+    current_user: dict | None = None,
     image_bytes: bytes | None = None,
     image_content_type: str | None = None,
 ) -> ChatResponse:
 
     from customer_support.api.services.graph import api_graph
 
-    config = _get_config(request.conversation_id)
+    resolved_user_id, email, name = _resolve_user_info(current_user, user_id)
+    conversation_id = request.conversation_id
 
+    # 1. Verify conversation ownership.
     is_owner = verify_conversation_owner(
         pool=pool,
-        conversation_id=request.conversation_id,
-        user_id=user_id,
+        conversation_id=conversation_id,
+        user_id=resolved_user_id,
     )
 
     if not is_owner:
         raise ConversationNotFoundError("Conversation not found.")
 
-    state = api_graph.get_state(config)
-
-    if not state.values:
-        raise ConversationNotFoundError("Conversation not found.")
-
-    if not state.tasks or not any(
-        task.interrupts for task in state.tasks
-    ):
+    # 2. Prevent concurrent processing within the same conversation.
+    reap_stale_processing_requests(pool, conversation_id)
+    in_flight = get_processing_requests(pool, conversation_id)
+    if in_flight:
         raise ValueError(
-            "Conversation is not waiting for customer input."
+            "Another request in this conversation is currently being processed. "
+            "Please wait a moment."
         )
 
+    # 2b. Check idempotency if key provided
+    if getattr(request, "idempotency_key", None):
+        existing_req = get_request_by_idempotency_key(pool, conversation_id, request.idempotency_key)
+        if existing_req:
+            if existing_req["status"] == "processing":
+                raise ValueError("Request with this idempotency key is currently being processed.")
+            last_msg = get_last_assistant_message_for_request(pool, existing_req["request_id"])
+            return ChatResponse(
+                conversation_id=conversation_id,
+                status=existing_req["status"],
+                message=last_msg,
+                requires_input=(existing_req["status"] == "awaiting_input"),
+            )
+
+    # 3. Validate customer input.
     query = (request.message or "").strip()
 
     if not query and image_bytes is None:
         raise ValueError("Customer message must contain text or an image.")
 
+    # 4. Process optional attached image.
     image_result = None
-
     if image_bytes is not None:
         image_result = process_uploaded_image(
             image_bytes=image_bytes,
             content_type=image_content_type,
-            user_id=user_id,
-            conversation_id=request.conversation_id,
+            user_id=resolved_user_id,
+            conversation_id=conversation_id,
         )
+
+    storage_path = (
+        image_result["storage_path"]
+        if image_result
+        else None
+    )
+    image_analysis = (
+        image_result["image_analysis"]
+        if image_result
+        else None
+    )
+
+    # 5. Route the message to determine workflow disposition.
+    routing = route_conversation_message(
+        pool=pool,
+        conversation_id=conversation_id,
+        message=query,
+        image_analysis=image_analysis,
+    )
+
+    # Branch A: Clarification required (ambiguous between multiple pending requests)
+    if routing.decision == RouterDecision.CLARIFY_ROUTING:
+        clarification_msg = routing.clarification_message or (
+            "Could you please clarify which of your open requests you are referring to?"
+        )
+
+        user_persistable = {
+            "role": "user",
+            "content": query,
+            "storage_path": storage_path,
+        }
+        asst_persistable = {
+            "role": "assistant",
+            "content": clarification_msg,
+            "storage_path": None,
+        }
+        save_messages(
+            pool=pool,
+            conversation_id=conversation_id,
+            request_id=None,
+            messages=[user_persistable, asst_persistable],
+        )
+
+        response = ChatResponse(
+            conversation_id=conversation_id,
+            status="awaiting_input",
+            message=clarification_msg,
+            requires_input=True,
+            input_metadata={"type": "routing_clarification"},
+        )
+
+        _save_conversation_metadata(
+            pool=pool,
+            conversation_id=conversation_id,
+            response=response,
+        )
+
+        return response
+
+    # Branch B: Start a new independent request within this conversation
+    if routing.decision == RouterDecision.NEW_REQUEST:
+        precontexts = get_conversation_precontext(
+            pool, conversation_id, limit=3
+        )
+        context = []
+        if precontexts:
+            summaries = "\n\n".join(
+                f"Previous Request ({p.get('intent', 'General')}):\n"
+                f"Query: {p.get('original_query', {}).get('text', '')}\n"
+                f"Summary: {p.get('summary', '')}"
+                for p in precontexts
+            )
+            context.append({
+                "agent": "precontext",
+                "type": "conversation_history",
+                "message": (
+                    "Historical context from completed requests in this conversation:\n"
+                    + summaries
+                ),
+            })
+
+        customer_message = HumanMessage(
+            content=query,
+            additional_kwargs={
+                "storage_path": storage_path
+            } if storage_path else {},
+        )
+
+        if query:
+            context.append({
+                "agent": "customer",
+                "message": query,
+            })
+
+        if image_analysis:
+            context.append({
+                "agent": "image_analyser",
+                "type": "image_analysis",
+                "message": (
+                    "Analysis of the screenshot provided by the user:\n"
+                    + image_analysis
+                ),
+            })
+
+        initial_state = {
+            "name": name,
+            "email": email,
+            "messages": [customer_message],
+            "customer_input": _build_customer_input(
+                query,
+                image_analysis,
+            ),
+            "original_customer_input": _build_customer_input(
+                query,
+                image_analysis,
+            ),
+            "artifacts": [],
+            "context": context,
+            "collected_information": {},
+            "unavailable_information": [],
+            "asked_questions": [],
+            "customer_effort": "moderate",
+        }
+
+        new_request_id = create_request(
+            pool=pool,
+            conversation_id=conversation_id,
+            original_query=initial_state["original_customer_input"],
+            idempotency_key=getattr(request, "idempotency_key", None),
+        )
+
+        try:
+            result = api_graph.invoke(
+                initial_state,
+                config=_get_config(new_request_id),
+            )
+        except Exception:
+            update_request(
+                pool=pool,
+                request_id=new_request_id,
+                status="failed",
+            )
+            raise
+
+        response = _build_chat_response(conversation_id, result)
+
+        persistable_messages = _extract_persistable_messages(
+            result.get("messages", [])
+        )
+
+        try:
+            save_messages(
+                pool=pool,
+                conversation_id=conversation_id,
+                request_id=new_request_id,
+                messages=persistable_messages,
+            )
+
+            update_request(
+                pool=pool,
+                request_id=new_request_id,
+                status=response.status,
+                intent=result.get("intent"),
+            )
+
+            _save_request_precontext(
+                pool=pool,
+                user_id=resolved_user_id,
+                conversation_id=conversation_id,
+                request_id=new_request_id,
+                state=result,
+                status=response.status,
+            )
+
+            _save_conversation_metadata(
+                pool=pool,
+                conversation_id=conversation_id,
+                response=response,
+            )
+        except Exception as persist_exc:
+            print(f"Failed to persist state for new request {new_request_id}: {persist_exc}")
+            update_request(pool=pool, request_id=new_request_id, status="failed")
+            raise
+
+        return response
+
+    # Branch C: Continue an existing pending request
+    target_request_id = routing.target_request_id
+    config = _get_config(target_request_id)
+
+    state = api_graph.get_state(config)
+
+    if not state.values:
+        raise ConversationNotFoundError(
+            f"State for request {target_request_id} not found."
+        )
+
+    if not state.tasks or not any(
+        task.interrupts for task in state.tasks
+    ):
+        raise ValueError(
+            f"Request {target_request_id} is not waiting for customer input."
+        )
+
+    prior_message_count = len(state.values.get("messages", []))
+
+    update_request(
+        pool=pool,
+        request_id=target_request_id,
+        status="processing",
+    )
 
     customer_input = {
         "message": query,
@@ -608,63 +1099,126 @@ def continue_conversation(
         customer_input["storage_path"] = image_result["storage_path"]
         customer_input["image_analysis"] = image_result["image_analysis"]
 
-    result = api_graph.invoke(
-        Command(resume=customer_input),
-        config=config,
-    )
+    try:
+        result = api_graph.invoke(
+            Command(resume=customer_input),
+            config=config,
+        )
+    except Exception:
+        update_request(
+            pool=pool,
+            request_id=target_request_id,
+            status="failed",
+        )
+        raise
 
     response = _build_chat_response(
-        request.conversation_id,
+        conversation_id,
         result,
     )
 
-    _save_conversation_metadata(
-        pool=pool,
-        conversation_id=request.conversation_id,
-        response=response,
-    )
+    new_messages = result.get("messages", [])[prior_message_count:]
+    persistable_messages = _extract_persistable_messages(new_messages)
+    if storage_path:
+        for m in persistable_messages:
+            if m["role"] == "user" and not m.get("storage_path"):
+                m["storage_path"] = storage_path
+                break
+
+    try:
+        save_messages(
+            pool=pool,
+            conversation_id=conversation_id,
+            request_id=target_request_id,
+            messages=persistable_messages,
+        )
+
+        update_request(
+            pool=pool,
+            request_id=target_request_id,
+            status=response.status,
+            intent=result.get("intent"),
+        )
+
+        _save_request_precontext(
+            pool=pool,
+            user_id=resolved_user_id,
+            conversation_id=conversation_id,
+            request_id=target_request_id,
+            state=result,
+            status=response.status,
+        )
+
+        _save_conversation_metadata(
+            pool=pool,
+            conversation_id=conversation_id,
+            response=response,
+        )
+    except Exception as persist_exc:
+        print(f"Failed to persist state for resumed request {target_request_id}: {persist_exc}")
+        update_request(pool=pool, request_id=target_request_id, status="failed")
+        raise
 
     return response
+
 
 def stream_continue_conversation(
     request: ContinueConversationRequest,
     pool,
-    user_id: str,
     *,
+    user_id: str | None = None,
+    current_user: dict | None = None,
     image_bytes: bytes | None = None,
     image_content_type: str | None = None,
 ):
 
     from customer_support.api.services.graph import api_graph
 
+    resolved_user_id, email, name = _resolve_user_info(current_user, user_id)
     conversation_id = request.conversation_id
-    config = _get_config(conversation_id)
 
     # 1. Verify conversation ownership.
     is_owner = verify_conversation_owner(
         pool=pool,
         conversation_id=conversation_id,
-        user_id=user_id,
+        user_id=resolved_user_id,
     )
 
     if not is_owner:
         raise ConversationNotFoundError("Conversation not found.")
 
-    # 2. Verify that the conversation exists.
-    state = api_graph.get_state(config)
-
-    if not state.values:
-        raise ConversationNotFoundError("Conversation not found.")
-
-    # 3. Verify that the graph is waiting for customer input.
-    if not state.tasks or not any(
-        task.interrupts for task in state.tasks
-    ):
+    # 2. Prevent concurrent processing within the same conversation.
+    reap_stale_processing_requests(pool, conversation_id)
+    in_flight = get_processing_requests(pool, conversation_id)
+    if in_flight:
         raise ValueError(
-            "Conversation is not waiting for customer input."
+            "Another request in this conversation is currently being processed. "
+            "Please wait a moment."
         )
 
-    # 4. Validate customer input.
+    # 2b. Check idempotency if key provided
+    if getattr(request, "idempotency_key", None):
+        existing_req = get_request_by_idempotency_key(pool, conversation_id, request.idempotency_key)
+        if existing_req:
+            if existing_req["status"] == "processing":
+                raise ValueError("Request with this idempotency key is currently being processed.")
+            last_msg = get_last_assistant_message_for_request(pool, existing_req["request_id"])
+
+            def cached_event_generator():
+                yield _format_sse("conversation_resumed", {"conversation_id": conversation_id})
+                if last_msg:
+                    yield _format_sse("token", {"content": last_msg})
+                if existing_req["status"] == "awaiting_input":
+                    yield _format_sse("input_required", {"conversation_id": conversation_id, "requires_input": True})
+                yield _format_sse("complete", {
+                    "conversation_id": conversation_id,
+                    "status": existing_req["status"],
+                    "requires_input": (existing_req["status"] == "awaiting_input"),
+                    **({"message": last_msg} if last_msg else {}),
+                })
+            return cached_event_generator()
+
+    # 3. Validate customer input.
     query = (request.message or "").strip()
 
     if not query and image_bytes is None:
@@ -672,26 +1226,37 @@ def stream_continue_conversation(
             "Customer message must contain text or an image."
         )
 
-    # 5. Process optional image.
+    # 4. Process optional attached image.
     image_result = None
 
     if image_bytes is not None:
         image_result = process_uploaded_image(
             image_bytes=image_bytes,
             content_type=image_content_type,
-            user_id=user_id,
+            user_id=resolved_user_id,
             conversation_id=conversation_id,
         )
 
-    customer_input = {
-        "message": query,
-    }
+    storage_path = (
+        image_result["storage_path"]
+        if image_result
+        else None
+    )
+    image_analysis = (
+        image_result["image_analysis"]
+        if image_result
+        else None
+    )
 
-    if image_result:
-        customer_input["storage_path"] = image_result["storage_path"]
-        customer_input["image_analysis"] = image_result["image_analysis"]
+    # 5. Route the message before starting the stream.
+    routing = route_conversation_message(
+        pool=pool,
+        conversation_id=conversation_id,
+        message=query,
+        image_analysis=image_analysis,
+    )
 
-    # 6. Stream the resumed graph execution.
+    # 6. Stream the response based on the routing decision.
     def event_generator():
 
         streamed_tokens = False
@@ -701,35 +1266,302 @@ def stream_continue_conversation(
             {"conversation_id": conversation_id},
         )
 
+        active_request_id = None
+
         try:
+            # Branch A: Clarification prompt
+            if routing.decision == RouterDecision.CLARIFY_ROUTING:
+                clarification_msg = routing.clarification_message or (
+                    "Could you please clarify which of your open requests you are referring to?"
+                )
+
+                user_persistable = {
+                    "role": "user",
+                    "content": query,
+                    "storage_path": storage_path,
+                }
+                asst_persistable = {
+                    "role": "assistant",
+                    "content": clarification_msg,
+                    "storage_path": None,
+                }
+                save_messages(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    request_id=None,
+                    messages=[user_persistable, asst_persistable],
+                )
+
+                response = ChatResponse(
+                    conversation_id=conversation_id,
+                    status="awaiting_input",
+                    message=clarification_msg,
+                    requires_input=True,
+                    input_metadata={"type": "routing_clarification"},
+                )
+
+                _save_conversation_metadata(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    response=response,
+                )
+
+                yield _format_sse(
+                    "token",
+                    {"content": clarification_msg},
+                )
+
+                yield _format_sse(
+                    "input_required",
+                    {
+                        "conversation_id": conversation_id,
+                        "requires_input": True,
+                        "input_metadata": response.input_metadata,
+                    },
+                )
+
+                yield _format_sse(
+                    "complete",
+                    {
+                        "conversation_id": conversation_id,
+                        "status": "awaiting_input",
+                        "requires_input": True,
+                    },
+                )
+                return
+
+            # Branch B: Stream a brand-new independent request
+            if routing.decision == RouterDecision.NEW_REQUEST:
+                precontexts = get_conversation_precontext(
+                    pool, conversation_id, limit=3
+                )
+                context = []
+                if precontexts:
+                    summaries = "\n\n".join(
+                        f"Previous Request ({p.get('intent', 'General')}):\n"
+                        f"Query: {p.get('original_query', {}).get('text', '')}\n"
+                        f"Summary: {p.get('summary', '')}"
+                        for p in precontexts
+                    )
+                    context.append({
+                        "agent": "precontext",
+                        "type": "conversation_history",
+                        "message": (
+                            "Historical context from completed requests in this conversation:\n"
+                            + summaries
+                        ),
+                    })
+
+                customer_message = HumanMessage(
+                    content=query,
+                    additional_kwargs={
+                        "storage_path": storage_path
+                    } if storage_path else {},
+                )
+
+                if query:
+                    context.append({
+                        "agent": "customer",
+                        "message": query,
+                    })
+
+                if image_analysis:
+                    context.append({
+                        "agent": "image_analyser",
+                        "type": "image_analysis",
+                        "message": (
+                            "Analysis of the screenshot provided by the user:\n"
+                            + image_analysis
+                        ),
+                    })
+
+                initial_state = {
+                    "name": name,
+                    "email": email,
+                    "messages": [customer_message],
+                    "customer_input": _build_customer_input(
+                        query,
+                        image_analysis,
+                    ),
+                    "original_customer_input": _build_customer_input(
+                        query,
+                        image_analysis,
+                    ),
+                    "artifacts": [],
+                    "context": context,
+                    "collected_information": {},
+                    "unavailable_information": [],
+                    "asked_questions": [],
+                    "customer_effort": "moderate",
+                }
+
+                new_request_id = create_request(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    original_query=initial_state["original_customer_input"],
+                    idempotency_key=getattr(request, "idempotency_key", None),
+                )
+                active_request_id = new_request_id
+                config = _get_config(new_request_id)
+
+                for chunk in api_graph.stream(
+                    initial_state,
+                    config=config,
+                    stream_mode="custom",
+                    version="v2",
+                ):
+                    if chunk.get("type") != "custom":
+                        continue
+
+                    payload = chunk.get("data")
+                    if (
+                        isinstance(payload, dict)
+                        and payload.get("type") == "token"
+                    ):
+                        streamed_tokens = True
+                        yield _format_sse(
+                            "token",
+                            {"content": payload.get("content", "")},
+                        )
+
+                snapshot = api_graph.get_state(config)
+                result = dict(snapshot.values)
+
+                interrupts = [
+                    interrupt
+                    for task in snapshot.tasks
+                    for interrupt in task.interrupts
+                ]
+                if interrupts:
+                    result["__interrupt__"] = interrupts
+
+                response = _build_chat_response(conversation_id, result)
+
+                persistable_messages = _extract_persistable_messages(
+                    result.get("messages", [])
+                )
+                if storage_path:
+                    for m in persistable_messages:
+                        if m["role"] == "user" and not m.get("storage_path"):
+                            m["storage_path"] = storage_path
+                            break
+
+                try:
+                    save_messages(
+                        pool=pool,
+                        conversation_id=conversation_id,
+                        request_id=new_request_id,
+                        messages=persistable_messages,
+                    )
+
+                    update_request(
+                        pool=pool,
+                        request_id=new_request_id,
+                        status=response.status,
+                        intent=result.get("intent"),
+                    )
+
+                    _save_request_precontext(
+                        pool=pool,
+                        user_id=resolved_user_id,
+                        conversation_id=conversation_id,
+                        request_id=new_request_id,
+                        state=result,
+                        status=response.status,
+                    )
+
+                    _save_conversation_metadata(
+                        pool=pool,
+                        conversation_id=conversation_id,
+                        response=response,
+                    )
+                except Exception as persist_exc:
+                    print(f"Failed to persist state for new stream request {new_request_id}: {persist_exc}")
+                    update_request(pool=pool, request_id=new_request_id, status="failed")
+                    raise
+
+                if response.requires_input:
+                    input_payload = {
+                        "conversation_id": conversation_id,
+                        "requires_input": True,
+                        "input_metadata": response.input_metadata,
+                    }
+                    if not streamed_tokens:
+                        input_payload["message"] = response.message
+
+                    yield _format_sse("input_required", input_payload)
+
+                yield _format_sse(
+                    "complete",
+                    {
+                        "conversation_id": conversation_id,
+                        "status": response.status,
+                        "requires_input": response.requires_input,
+                        **(
+                            {"message": response.message}
+                            if not streamed_tokens
+                            and not response.requires_input
+                            and response.message
+                            else {}
+                        ),
+                    },
+                )
+                return
+
+            # Branch C: Stream resuming an existing pending request
+            target_request_id = routing.target_request_id
+            active_request_id = target_request_id
+            config = _get_config(target_request_id)
+
+            state = api_graph.get_state(config)
+            if not state.values:
+                raise ConversationNotFoundError(
+                    f"State for request {target_request_id} not found."
+                )
+
+            if not state.tasks or not any(
+                task.interrupts for task in state.tasks
+            ):
+                raise ValueError(
+                    f"Request {target_request_id} is not waiting for customer input."
+                )
+
+            prior_message_count = len(state.values.get("messages", []))
+
+            update_request(
+                pool=pool,
+                request_id=target_request_id,
+                status="processing",
+            )
+
+            customer_input = {
+                "message": query,
+            }
+            if image_result:
+                customer_input["storage_path"] = image_result["storage_path"]
+                customer_input["image_analysis"] = image_result["image_analysis"]
+
             for chunk in api_graph.stream(
                 Command(resume=customer_input),
                 config=config,
                 stream_mode="custom",
                 version="v2",
             ):
-
                 if chunk.get("type") != "custom":
                     continue
 
                 payload = chunk.get("data")
-
                 if (
                     isinstance(payload, dict)
                     and payload.get("type") == "token"
                 ):
                     streamed_tokens = True
-
                     yield _format_sse(
                         "token",
-                        {
-                            "content": payload.get("content", "")
-                        },
+                        {"content": payload.get("content", "")},
                     )
 
-            # 7. Inspect the latest persisted graph state.
             snapshot = api_graph.get_state(config)
-
             result = dict(snapshot.values)
 
             interrupts = [
@@ -737,7 +1569,6 @@ def stream_continue_conversation(
                 for task in snapshot.tasks
                 for interrupt in task.interrupts
             ]
-
             if interrupts:
                 result["__interrupt__"] = interrupts
 
@@ -746,31 +1577,59 @@ def stream_continue_conversation(
                 result,
             )
 
-            # 8. Persist updated conversation metadata.
-            _save_conversation_metadata(
-                pool=pool,
-                conversation_id=conversation_id,
-                response=response,
-            )
+            new_messages = result.get("messages", [])[prior_message_count:]
+            persistable_messages = _extract_persistable_messages(new_messages)
+            if storage_path:
+                for m in persistable_messages:
+                    if m["role"] == "user" and not m.get("storage_path"):
+                        m["storage_path"] = storage_path
+                        break
 
-            # 9. Handle another customer-input interrupt.
+            try:
+                save_messages(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    request_id=target_request_id,
+                    messages=persistable_messages,
+                )
+
+                update_request(
+                    pool=pool,
+                    request_id=target_request_id,
+                    status=response.status,
+                    intent=result.get("intent"),
+                )
+
+                _save_request_precontext(
+                    pool=pool,
+                    user_id=resolved_user_id,
+                    conversation_id=conversation_id,
+                    request_id=target_request_id,
+                    state=result,
+                    status=response.status,
+                )
+
+                _save_conversation_metadata(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    response=response,
+                )
+            except Exception as persist_exc:
+                print(f"Failed to persist state for resumed stream request {target_request_id}: {persist_exc}")
+                update_request(pool=pool, request_id=target_request_id, status="failed")
+                raise
+
             if response.requires_input:
-
                 input_payload = {
                     "conversation_id": conversation_id,
                     "requires_input": True,
                     "input_metadata": response.input_metadata,
                 }
-
                 if not streamed_tokens:
                     input_payload["message"] = response.message
 
-                yield _format_sse(
-                    "input_required",
-                    input_payload,
-                )
+                yield _format_sse("input_required", input_payload)
 
-            # 10. Signal completion of this graph execution.
             yield _format_sse(
                 "complete",
                 {
@@ -787,22 +1646,65 @@ def stream_continue_conversation(
                 },
             )
 
+        except GeneratorExit:
+            # Client disconnected from SSE stream. Finalize state so request is not left abandoned.
+            if active_request_id:
+                try:
+                    snapshot = api_graph.get_state(_get_config(active_request_id))
+                    if snapshot and snapshot.values:
+                        interrupts = [
+                            interrupt
+                            for task in getattr(snapshot, "tasks", [])
+                            for interrupt in getattr(task, "interrupts", [])
+                        ]
+                        status = "awaiting_input" if interrupts else (snapshot.values.get("status") or "completed")
+                        update_request(pool=pool, request_id=active_request_id, status=status)
+                        _save_conversation_metadata(
+                            pool=pool,
+                            conversation_id=conversation_id,
+                            response=ChatResponse(
+                                conversation_id=conversation_id,
+                                status=status,
+                                message=None,
+                                requires_input=(status == "awaiting_input"),
+                            ),
+                        )
+                    else:
+                        update_request(pool=pool, request_id=active_request_id, status="failed")
+                except Exception:
+                    try:
+                        update_request(pool=pool, request_id=active_request_id, status="failed")
+                    except Exception:
+                        pass
+            raise
+
         except Exception as exc:
-            print("Error while streaming conversation:", exc)
+            if active_request_id:
+                try:
+                    update_request(
+                        pool=pool,
+                        request_id=active_request_id,
+                        status="failed",
+                    )
+                except Exception:
+                    pass
+
+            print(f"Error while streaming conversation continuation: {exc}")
+            traceback.print_exc()
 
             yield _format_sse(
                 "error",
                 {
-                    "message": (
-                        "An error occurred while processing your message."
-                    )
+                    "message": "An error occurred while processing your message."
                 },
             )
 
     return event_generator()
 
+
 class ConversationNotFoundError(Exception):
     pass
+
 
 def get_conversation_detail(
     conversation_id: str,
@@ -810,9 +1712,7 @@ def get_conversation_detail(
     user_id: str,
 ) -> ConversationDetailResponse:
 
-    from customer_support.api.services.graph import api_graph
-
-    # Retrieve metadata only if the authenticated user owns the conversation.
+    # 1. Retrieve metadata only if the authenticated user owns the conversation.
     metadata = get_conversation_metadata(
         pool=pool,
         conversation_id=conversation_id,
@@ -822,41 +1722,23 @@ def get_conversation_detail(
     if not metadata:
         raise ConversationNotFoundError("Conversation not found.")
 
-    # Retrieve the persisted LangGraph checkpoint.
-    state = api_graph.get_state(
-        _get_config(conversation_id)
-    )
+    # 2. Retrieve the complete chronological transcript from the database.
+    db_messages = get_conversation_messages(pool, conversation_id)
 
-    if not state.values:
-        raise ConversationNotFoundError("Conversation not found.")
-
-    # Extract the conversation transcript.
     messages = []
-
-    for message in state.values.get("messages", []):
-
-        if isinstance(message, HumanMessage):
-            role = "user"
-
-        elif isinstance(message, AIMessage):
-            role = "assistant"
-
-        else:
-            continue
-
-        content = message.content
-
-        if not isinstance(content, str):
-            content = str(content)
-
-        # Retrieve the persistent storage path, if this message contains an image.
-        additional_kwargs = getattr(message, "additional_kwargs", {}) or {}
-        storage_path = additional_kwargs.get("storage_path")
+    for msg in db_messages:
+        role = msg["role"]
+        content = msg["content"] or ""
+        storage_path = msg.get("storage_path")
 
         image_url = None
-
         if storage_path:
-            image_url = create_image_signed_url(storage_path)
+            try:
+                image_url = create_image_signed_url(storage_path)
+            except Exception as exc:
+                print(
+                    f"Failed to generate signed URL for storage path {storage_path}: {exc}"
+                )
 
         messages.append(
             ConversationMessage(
