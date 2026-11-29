@@ -1,12 +1,21 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { companies as seed, type Company } from "./mock-data";
-import { fetchCompanies, updateCompanyDetails } from "./admin-api";
+import { fetchCompanies, updateCompanyDetails, createCompany as apiCreateCompany } from "./admin-api";
 
 interface Ctx {
   companies: Company[];
   active: Company;
   setActiveId: (id: string) => void;
   updateActive: (patch: Partial<Company>) => Promise<void>;
+  registerCompany: (data: {
+    id: string;
+    name: string;
+    domain?: string;
+    supportEmail?: string;
+    tagline?: string;
+    greeting?: string;
+    index?: string;
+  }) => Promise<Company>;
   reloadCompanies: () => Promise<void>;
 }
 const CompanyCtx = createContext<Ctx | null>(null);
@@ -42,8 +51,23 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const registerCompany = async (data: {
+    id: string;
+    name: string;
+    domain?: string;
+    supportEmail?: string;
+    tagline?: string;
+    greeting?: string;
+    index?: string;
+  }): Promise<Company> => {
+    const created = await apiCreateCompany(data);
+    setList((prev) => [...prev.filter((c) => c.id !== created.id), created]);
+    setActiveId(created.id);
+    return created;
+  };
+
   return (
-    <CompanyCtx.Provider value={{ companies: list, active, setActiveId, updateActive, reloadCompanies }}>
+    <CompanyCtx.Provider value={{ companies: list, active, setActiveId, updateActive, registerCompany, reloadCompanies }}>
       {children}
     </CompanyCtx.Provider>
   );

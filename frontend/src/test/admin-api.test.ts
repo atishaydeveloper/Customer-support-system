@@ -12,6 +12,7 @@ import {
   fetchCompanyDocuments,
   toggleDocumentActive,
   updateCompanyDetails,
+  createCompany,
 } from "@/lib/admin-api";
 
 describe("Admin API Normalizers", () => {
@@ -147,5 +148,34 @@ describe("Admin API Endpoints (Mocked)", () => {
 
     const updatedPrompt = await updateCompanyPrompt("crackers", "intent", "Updated template");
     expect(updatedPrompt.template).toBe("Updated template");
+  });
+
+  it("creates a new company via POST", async () => {
+    const mockCreated = {
+      id: "acme",
+      name: "Acme Corp",
+      domain: "acme.com",
+      support_email: "help@acme.com",
+      tagline: "Industrial excellence",
+      greeting: "Hello from Acme!",
+      index: "crackers-customer-support-v2",
+    };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(mockCreated));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const comp = await createCompany({
+      id: "acme",
+      name: "Acme Corp",
+      domain: "acme.com",
+      supportEmail: "help@acme.com",
+    });
+
+    expect(comp.id).toBe("acme");
+    expect(comp.name).toBe("Acme Corp");
+    expect(comp.supportEmail).toBe("help@acme.com");
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/api/admin/companies"),
+      expect.objectContaining({ method: "POST" })
+    );
   });
 });

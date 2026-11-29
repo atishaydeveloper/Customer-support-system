@@ -51,7 +51,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.limiter = SlidingWindowRateLimiter(requests_per_minute=requests_per_minute)
 
     async def dispatch(self, request: Request, call_next):
-        # Exclude health check and documentation endpoints from rate limits
+        # Allow preflight CORS requests and health/docs endpoints without rate limiting
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         path = request.url.path
         if path.startswith("/health") or path.startswith("/docs") or path.startswith("/openapi.json"):
             return await call_next(request)

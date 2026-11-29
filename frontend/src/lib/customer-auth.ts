@@ -1,15 +1,25 @@
 import { createClient, type Session } from "@supabase/supabase-js";
 import { useEffect, useState } from "react";
 
-// Customers sign in to the same auth project the Crackers backend validates against.
-// URL and publishable key are public values, configurable per environment
-// (local dev, Docker, preview) via VITE_CUSTOMER_SUPABASE_* — no code changes needed.
-const URL = import.meta.env["VITE_CUSTOMER_SUPABASE_URL"]?.trim() || "https://eepnmsfbcrzeccnbuljn.supabase.co";
-const KEY = import.meta.env["VITE_CUSTOMER_SUPABASE_ANON_KEY"]?.trim() || "sb_publishable_dOkUjVv9K7W-qOY7b1FWaQ_qgBEJdcB";
+// Customers sign in to the auth project configured via environment variables.
+// Configurable per environment via VITE_CUSTOMER_SUPABASE_* (set in .env.local).
+const URL = import.meta.env["VITE_CUSTOMER_SUPABASE_URL"]?.trim() || "";
+const KEY = import.meta.env["VITE_CUSTOMER_SUPABASE_ANON_KEY"]?.trim() || "";
 
 let client: ReturnType<typeof createClient> | null = null;
 export function customerAuth() {
-  if (!client) client = createClient(URL, KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+  if (!client) {
+    if (!URL || !KEY) {
+      console.warn(
+        "Supabase credentials missing. Set VITE_CUSTOMER_SUPABASE_URL and VITE_CUSTOMER_SUPABASE_ANON_KEY in frontend/.env.local"
+      );
+      client = createClient("http://127.0.0.1:54321", "dummy-anon-key", {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+    } else {
+      client = createClient(URL, KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+    }
+  }
   return client;
 }
 

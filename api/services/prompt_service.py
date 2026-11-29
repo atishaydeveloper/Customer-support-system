@@ -29,6 +29,16 @@ def update_company_prompt(pool, company_id: str, prompt_key: str, template: str)
         """, (template, company_id, prompt_key))
         return res.fetchone() if res else None
 
+def seed_default_prompts_for_company(pool, company_id: str):
+    with pool.connection() as conn:
+        conn.execute("""
+            INSERT INTO public.company_prompts (company_id, prompt_key, name, role, template)
+            SELECT %s, prompt_key, name, role, template
+            FROM public.company_prompts
+            WHERE company_id = 'crackers'
+            ON CONFLICT (company_id, prompt_key) DO NOTHING;
+        """, (company_id,))
+
 def render_prompt_template(template: str, company: dict) -> str:
     name = company.get("name", "Support")
     domain = company.get("domain", "support.com")

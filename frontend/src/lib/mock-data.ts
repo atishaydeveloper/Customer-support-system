@@ -81,7 +81,7 @@ export interface Conversation {
   satisfaction: "satisfied" | "neutral" | "frustrated";
   escalated: boolean;
   updated: string;
-  messages: { role: "customer" | "assistant"; text: string }[];
+  messages: { role: "customer" | "assistant"; text: string; image?: string | null; imageUrl?: string | null }[];
   collected: string[];
   gaps: string[];
   reasoning: string;

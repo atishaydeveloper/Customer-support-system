@@ -227,11 +227,17 @@ def image_analyser(encoded_image):
     return response
 
 
+azure_openai_base_url = (
+    os.getenv("AZURE_OPENAI_BASE_URL")
+    or (f"{os.getenv('AZURE_OPENAI_ENDPOINT', '').rstrip('/')}/openai/v1/" if os.getenv("AZURE_OPENAI_ENDPOINT") else None)
+    or "https://your-resource.services.ai.azure.com/openai/v1/"
+)
+
 solution_model = ChatOpenAI(
-    model="gpt-5-mini-1",
-    base_url="https://exploration-170926-resource.services.ai.azure.com/openai/v1/",
+    model=os.getenv("LLM_MODEL", "gpt-5-mini-1"),
+    base_url=azure_openai_base_url,
     api_key=token_provider,
-    use_responses_api=True
+    use_responses_api=True,
 )
 
 if __name__ == "__main__":

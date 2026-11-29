@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminCompaniesRouteImport } from './routes/admin.companies'
 import { Route as AdminCompanyRouteImport } from './routes/admin.company'
 import { Route as AdminConversationsRouteImport } from './routes/admin.conversations'
 import { Route as AdminKnowledgeRouteImport } from './routes/admin.knowledge'
@@ -37,6 +38,11 @@ const SupportRoute = SupportRouteImport.update({
 const AdminIndexRoute = AdminIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminCompaniesRoute = AdminCompaniesRouteImport.update({
+  id: '/companies',
+  path: '/companies',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminCompanyRoute = AdminCompanyRouteImport.update({
@@ -69,6 +75,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
   '/support': typeof SupportRoute
+  '/admin/companies': typeof AdminCompaniesRoute
   '/admin/company': typeof AdminCompanyRoute
   '/admin/conversations': typeof AdminConversationsRoute
   '/admin/knowledge': typeof AdminKnowledgeRoute
@@ -79,6 +86,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/support': typeof SupportRoute
+  '/admin/companies': typeof AdminCompaniesRoute
   '/admin/company': typeof AdminCompanyRoute
   '/admin/conversations': typeof AdminConversationsRoute
   '/admin/knowledge': typeof AdminKnowledgeRoute
@@ -91,6 +99,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
   '/support': typeof SupportRoute
+  '/admin/companies': typeof AdminCompaniesRoute
   '/admin/company': typeof AdminCompanyRoute
   '/admin/conversations': typeof AdminConversationsRoute
   '/admin/knowledge': typeof AdminKnowledgeRoute
@@ -104,6 +113,7 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/support'
+    | '/admin/companies'
     | '/admin/company'
     | '/admin/conversations'
     | '/admin/knowledge'
@@ -114,6 +124,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/support'
+    | '/admin/companies'
     | '/admin/company'
     | '/admin/conversations'
     | '/admin/knowledge'
@@ -125,6 +136,7 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/support'
+    | '/admin/companies'
     | '/admin/company'
     | '/admin/conversations'
     | '/admin/knowledge'
@@ -170,6 +182,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminIndexRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/companies': {
+      id: '/admin/companies'
+      path: '/companies'
+      fullPath: '/admin/companies'
+      preLoaderRoute: typeof AdminCompaniesRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/company': {
       id: '/admin/company'
       path: '/company'
@@ -209,6 +228,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AdminRouteChildren {
+  AdminCompaniesRoute: typeof AdminCompaniesRoute
   AdminCompanyRoute: typeof AdminCompanyRoute
   AdminConversationsRoute: typeof AdminConversationsRoute
   AdminKnowledgeRoute: typeof AdminKnowledgeRoute
@@ -217,6 +237,7 @@ interface AdminRouteChildren {
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
+  AdminCompaniesRoute: AdminCompaniesRoute,
   AdminCompanyRoute: AdminCompanyRoute,
   AdminConversationsRoute: AdminConversationsRoute,
   AdminKnowledgeRoute: AdminKnowledgeRoute,

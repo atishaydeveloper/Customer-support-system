@@ -1,5 +1,14 @@
 import datetime
+import logging
 from psycopg.rows import dict_row
+
+logger = logging.getLogger(__name__)
+
+try:
+    from customer_support.api.services.storage_service import create_image_signed_url
+except ImportError:
+    def create_image_signed_url(path: str) -> str:
+        return path
 
 def get_company_metrics(pool, company_id: str) -> dict:
     with pool.connection() as conn:
@@ -69,9 +78,16 @@ def get_company_metrics(pool, company_id: str) -> dict:
             SELECT 
                 co.conversation_id as id,
                 co.status,
-                co.last_message_preview as subject,
                 co.created_at,
-                co.updated_at
+                co.updated_at,
+                (
+                    SELECT cm.content
+                    FROM public.conversation_messages cm
+                    WHERE cm.conversation_id = co.conversation_id AND cm.role = 'user'
+                    ORDER BY cm.sequence_number ASC
+                    LIMIT 1
+                ) as first_user_query,
+                co.last_message_preview
             FROM public.conversation_ownership co
             WHERE co.company_id = %s AND co.status = 'escalated'
             ORDER BY co.updated_at DESC
@@ -81,9 +97,11 @@ def get_company_metrics(pool, company_id: str) -> dict:
 
         needs_team = []
         for r in escalated_rows:
+            query = r.get("first_user_query") or r.get("subject") or r.get("last_message_preview") or "Escalated case"
+            first_line = query.split("\n")[0].strip()
             needs_team.append({
                 "id": str(r["id"]),
-                "subject": r["subject"] or "Escalated case",
+                "subject": first_line[:140],
                 "customer": "Customer",
                 "updated": _relative_time(r["updated_at"]),
                 "severity": "high",
@@ -126,7 +144,7 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
 
         # Fetch messages for all conversations in a single batch
         res_msgs = conn.execute("""
-            SELECT conversation_id, role, content as text
+            SELECT conversation_id, role, content as text, storage_path
             FROM public.conversation_messages
             WHERE conversation_id = ANY(%s)
             ORDER BY sequence_number ASC;
@@ -137,9 +155,20 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
             cid = str(m["conversation_id"])
             if cid not in msgs_by_conv:
                 msgs_by_conv[cid] = []
+
+            image_url = None
+            storage_path = m.get("storage_path")
+            if storage_path:
+                try:
+                    image_url = create_image_signed_url(storage_path)
+                except Exception as exc:
+                    logger.debug("Failed to create signed URL for %s: %s", storage_path, exc)
+
             msgs_by_conv[cid].append({
                 "role": "customer" if m["role"] == "user" else "assistant",
-                "text": m["text"],
+                "text": m["text"] or "",
+                "image": image_url,
+                "imageUrl": image_url,
             })
 
         # Fetch latest intent for each conversation in a single batch
@@ -164,11 +193,26 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
             is_escalated = (r["status"] == "escalated")
             is_resolved = (r["status"] == "completed")
 
+            # The heading of each conversation MUST be the user's query, NOT the assistant's reply
+            customer_queries = [
+                m["text"].strip() for m in msgs
+                if m["role"] == "customer" and m.get("text") and m["text"].strip()
+            ]
+            if customer_queries:
+                first_query = customer_queries[0]
+                first_line = first_query.split("\n")[0].strip()
+                subject = first_line[:140] if len(first_line) > 140 else first_line
+            elif msgs and msgs[0].get("text"):
+                first_line = msgs[0]["text"].split("\n")[0].strip()
+                subject = first_line[:140] if len(first_line) > 140 else first_line
+            else:
+                subject = "New inquiry"
+
             conversations.append({
                 "id": cid,
                 "customer": "Customer",
                 "email": "customer@example.com",
-                "subject": r["last_message_preview"] or (msgs[0]["text"] if msgs else "New inquiry"),
+                "subject": subject,
                 "intent": intent,
                 "severity": "high" if is_escalated else "medium",
                 "action": "escalate" if is_escalated else "proceed",

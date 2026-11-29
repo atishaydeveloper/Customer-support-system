@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
-import { BookOpen, Building2, LayoutDashboard, MessagesSquare, ScrollText, ExternalLink } from "lucide-react";
+import { BookOpen, Building2, LayoutDashboard, MessagesSquare, ScrollText, ExternalLink, Settings, Store } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useCompany } from "@/lib/company-context";
 
@@ -19,10 +19,11 @@ export const Route = createFileRoute("/admin")({
 
 const nav = [
   { to: "/admin", label: "Overview", icon: LayoutDashboard, exact: true },
+  { to: "/admin/companies", label: "Companies", icon: Store },
   { to: "/admin/conversations", label: "Conversations", icon: MessagesSquare },
   { to: "/admin/knowledge", label: "Knowledge base", icon: BookOpen },
   { to: "/admin/prompts", label: "Agent prompts", icon: ScrollText },
-  { to: "/admin/company", label: "Company", icon: Building2 },
+  { to: "/admin/company", label: "Settings", icon: Settings },
 ] as const;
 
 function AdminLayout() {
@@ -32,7 +33,12 @@ function AdminLayout() {
       <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col bg-sidebar p-4 text-sidebar-foreground">
         <Link to="/" className="px-2 font-display text-xl font-semibold">Relay<span className="text-sidebar-primary">.</span></Link>
         <div className="mt-6">
-          <p className="eyebrow mb-2 px-2 !text-sidebar-foreground/50">Workspace</p>
+          <div className="mb-2 flex items-center justify-between px-2">
+            <p className="eyebrow !text-sidebar-foreground/50">Workspace</p>
+            <Link to="/admin/companies" className="text-[11px] text-sidebar-primary hover:underline">
+              Portal →
+            </Link>
+          </div>
           <Select value={active.id} onValueChange={setActiveId}>
             <SelectTrigger className="border-sidebar-border bg-sidebar-accent text-sidebar-accent-foreground"><SelectValue /></SelectTrigger>
             <SelectContent>

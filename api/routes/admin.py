@@ -14,6 +14,7 @@ from fastapi import (
 from customer_support.api.schemas.admin import (
     CompanyResponse,
     CompanyPatchRequest,
+    CompanyCreateRequest,
     PromptResponse,
     PromptPatchRequest,
     DocumentResponse,
@@ -23,6 +24,7 @@ from customer_support.api.services.company_service import (
     get_all_companies,
     get_company,
     update_company,
+    create_company,
 )
 from customer_support.api.services.metrics_service import (
     get_company_metrics,
@@ -32,6 +34,7 @@ from customer_support.api.services.prompt_service import (
     get_company_prompts,
     get_company_prompt,
     update_company_prompt,
+    seed_default_prompts_for_company,
 )
 from customer_support.api.services.knowledge_service import (
     get_company_documents,
@@ -55,6 +58,21 @@ router = APIRouter(
 async def list_companies(request: Request):
     pool = request.app.state.db_pool
     return get_all_companies(pool)
+
+@router.post("/companies", response_model=CompanyResponse, status_code=201)
+async def post_company(payload: CompanyCreateRequest, request: Request):
+    pool = request.app.state.db_pool
+    existing = get_company(pool, payload.id)
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Company with id '{payload.id}' already exists.")
+    comp_data = payload.model_dump(by_alias=False, exclude_none=True)
+    created = create_company(pool, comp_data)
+    # Seed default prompt templates from Crackers for this new company
+    try:
+        seed_default_prompts_for_company(pool, payload.id)
+    except Exception as exc:
+        logger.warning("Failed to seed default prompts for company %s: %s", payload.id, exc)
+    return created
 
 @router.get("/companies/{company_id}", response_model=CompanyResponse)
 async def get_company_detail(company_id: str, request: Request):

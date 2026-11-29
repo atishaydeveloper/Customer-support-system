@@ -1,6 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Image as ImageIcon } from "lucide-react";
+import { Image as ImageIcon, ExternalLink } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { ActionBadge, SeverityBadge } from "@/components/admin/badges";
 import { Badge } from "@/components/ui/badge";
@@ -81,8 +83,13 @@ function Conversations() {
               <li key={c.id}>
                 <Link to="/admin/conversations" search={{ id: c.id }}
                   className={cn("block rounded-xl border bg-card p-4 transition hover:border-primary", sel.id === c.id && "border-primary shadow-soft")}>
-                  <div className="flex items-center justify-between"><span className="font-medium">{c.customer}</span><span className="text-xs text-muted-foreground">{c.updated}</span></div>
-                  <p className="mt-1 truncate text-sm text-muted-foreground">{c.subject}</p>
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-foreground">{c.customer}</span>
+                    <span className="text-xs text-muted-foreground">{c.updated}</span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-sm text-foreground/90 font-medium" title={c.subject}>
+                    {c.subject}
+                  </p>
                   <div className="mt-3 flex gap-1.5"><Badge variant="outline" className="font-normal">{c.intent}</Badge><SeverityBadge s={c.severity} /></div>
                 </Link>
               </li>
@@ -91,16 +98,72 @@ function Conversations() {
 
           <section className="flex min-h-[520px] flex-col rounded-xl border bg-paper">
             <div className="border-b p-5">
-              <div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground">{sel.id}</span>{sel.escalated && <Badge variant="danger">Escalated</Badge>}</div>
-              <h2 className="mt-1 text-2xl">{sel.subject}</h2>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs text-muted-foreground">{sel.id}</span>
+                {sel.escalated && <Badge variant="danger">Escalated</Badge>}
+              </div>
+              <h2 className="mt-1 text-2xl font-semibold leading-snug">{sel.subject}</h2>
               <p className="text-sm text-muted-foreground">{sel.customer} · {sel.email}</p>
             </div>
-            <div className="flex-1 space-y-4 p-5">
+            <div className="flex-1 space-y-4 p-5 overflow-y-auto max-h-[640px]">
               {sel.messages.map((m, i) => (
                 <div key={i} className={cn("flex", m.role === "customer" ? "justify-start" : "justify-end")}>
-                  <div className={cn("max-w-[80%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed", m.role === "customer" ? "rounded-bl-md bg-card border" : "rounded-br-md bg-ink text-ink-foreground")}>
-                    {m.text.includes("Screenshot") && <span className="mb-1 flex items-center gap-1 text-xs opacity-70"><ImageIcon className="h-3 w-3" /> screenshot.png</span>}
-                    {m.text}
+                  <div
+                    className={cn(
+                      "max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed",
+                      m.role === "customer"
+                        ? "rounded-bl-md bg-card border shadow-sm text-foreground"
+                        : "rounded-br-md bg-ink text-ink-foreground shadow-sm"
+                    )}
+                  >
+                    {/* Render attached image if present */}
+                    {(m.image || m.imageUrl) && (
+                      <div className="mb-2.5 overflow-hidden rounded-xl border border-border/50 bg-black/10">
+                        <a
+                          href={m.image || m.imageUrl || "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="group relative block"
+                          title="Click to view full image"
+                        >
+                          <img
+                            src={m.image || m.imageUrl || ""}
+                            alt="Attached screenshot"
+                            className="max-h-72 w-auto max-w-full rounded-lg object-contain transition group-hover:opacity-90"
+                          />
+                          <span className="absolute bottom-1.5 right-1.5 flex items-center gap-1 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                            <ImageIcon className="h-3 w-3" /> View image <ExternalLink className="h-2.5 w-2.5" />
+                          </span>
+                        </a>
+                      </div>
+                    )}
+
+                    {/* Assistant formatted markdown */}
+                    {m.role === "assistant" ? (
+                      <div
+                        className={cn(
+                          "prose prose-sm max-w-none text-ink-foreground",
+                          "[&_p]:mb-2 [&_p:last-child]:mb-0",
+                          "[&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5",
+                          "[&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5",
+                          "[&_li]:my-0.5",
+                          "[&_h1]:text-base [&_h1]:font-semibold [&_h1]:my-2 [&_h1]:text-ink-foreground",
+                          "[&_h2]:text-sm [&_h2]:font-semibold [&_h2]:my-2 [&_h2]:text-ink-foreground",
+                          "[&_h3]:text-sm [&_h3]:font-semibold [&_h3]:my-1.5 [&_h3]:text-ink-foreground",
+                          "[&_a]:text-accent [&_a]:underline",
+                          "[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-ink-foreground/30 [&_blockquote]:pl-3 [&_blockquote]:text-ink-foreground/80",
+                          "[&_code]:rounded [&_code]:bg-white/10 [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs",
+                          "[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-black/20 [&_pre]:p-3",
+                          "[&_strong]:text-ink-foreground [&_strong]:font-semibold",
+                        )}
+                      >
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {m.text}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                    )}
                   </div>
                 </div>
               ))}

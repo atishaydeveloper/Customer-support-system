@@ -56,6 +56,22 @@ function Knowledge() {
     return () => { ignore = true; };
   }, [active.id]);
 
+  // Automatically poll while any document is in 'processing' status
+  useEffect(() => {
+    const hasProcessing = docs.some((d) => d.status === "processing");
+    if (!hasProcessing) return;
+
+    const interval = setInterval(() => {
+      void fetchCompanyDocuments(active.id).then((live) => {
+        if (live && live.length > 0) {
+          setDocs(live);
+        }
+      });
+    }, 2500);
+
+    return () => clearInterval(interval);
+  }, [docs, active.id]);
+
   async function upload(f: File) {
     try {
       setIngest({ name: f.name, step: 0 });

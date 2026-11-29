@@ -24,6 +24,18 @@ class CompanyPatchRequest(BaseModel):
     class Config:
         populate_by_name = True
 
+class CompanyCreateRequest(BaseModel):
+    id: str
+    name: str
+    domain: str | None = None
+    support_email: str | None = Field(default=None, alias="supportEmail")
+    tagline: str | None = None
+    greeting: str | None = None
+    index: str | None = "crackers-customer-support-v2"
+
+    class Config:
+        populate_by_name = True
+
 class PromptResponse(BaseModel):
     id: str
     name: str

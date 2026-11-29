@@ -93,6 +93,32 @@ export async function fetchCompanies(): Promise<Company[]> {
   return raw.map(normalizeCompany);
 }
 
+export async function createCompany(data: {
+  id: string;
+  name: string;
+  domain?: string;
+  supportEmail?: string;
+  tagline?: string;
+  greeting?: string;
+  index?: string;
+}): Promise<Company> {
+  const body: Record<string, any> = {
+    id: data.id,
+    name: data.name,
+  };
+  if (data.domain) body.domain = data.domain;
+  if (data.supportEmail) body.supportEmail = data.supportEmail;
+  if (data.tagline) body.tagline = data.tagline;
+  if (data.greeting) body.greeting = data.greeting;
+  if (data.index) body.index = data.index;
+
+  const raw = await apiCall<any>("/api/admin/companies", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return normalizeCompany(raw);
+}
+
 export async function fetchCompany(companyId: string): Promise<Company> {
   const raw = await apiCall<any>(`/api/admin/companies/${encodeURIComponent(companyId)}`);
   return normalizeCompany(raw);
