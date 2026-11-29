@@ -11,6 +11,7 @@ from psycopg_pool import ConnectionPool
 from langgraph.checkpoint.postgres import PostgresSaver
 
 from customer_support.api.routes.chat import router as chat_router
+from customer_support.api.routes.admin import router as admin_router
 from customer_support.api.services import graph as graph_service
 from customer_support.api.middleware.rate_limit import RateLimitMiddleware
 from customer_support.api.utils.logging import setup_structured_logging
@@ -77,13 +78,14 @@ app.add_middleware(
         "http://127.0.0.1:5173",
     ],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
 app.add_middleware(RateLimitMiddleware, requests_per_minute=120)
 
 app.include_router(chat_router)
+app.include_router(admin_router)
 
 
 @app.get("/health")

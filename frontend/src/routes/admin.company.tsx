@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -30,23 +31,37 @@ const fields: { k: keyof Company; label: string; hint: string }[] = [
 
 function CompanyPage() {
   const { active, updateActive } = useCompany();
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await updateActive(active);
+      toast.success("Company details saved");
+    } catch {
+      toast.error("Failed to save company details");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <>
       <PageHeader eyebrow="Settings" title="Company">
-        <Button onClick={() => toast.success("Company details saved")}>Save</Button>
+        <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
       </PageHeader>
       <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
         <div className="space-y-5 rounded-xl border bg-card p-6 shadow-soft">
           {fields.map((f) => (
             <div key={f.k} className="grid gap-1.5">
               <Label htmlFor={f.k}>{f.label}</Label>
-              <Input id={f.k} value={active[f.k]} onChange={(e) => updateActive({ [f.k]: e.target.value })} className={f.k === "index" ? "font-mono" : ""} />
+              <Input id={f.k} value={active[f.k]} onChange={(e) => void updateActive({ [f.k]: e.target.value })} className={f.k === "index" ? "font-mono" : ""} />
               <p className="text-xs text-muted-foreground">{f.hint}</p>
             </div>
           ))}
           <div className="grid gap-1.5">
             <Label htmlFor="greeting">Chat greeting</Label>
-            <Textarea id="greeting" value={active.greeting} onChange={(e) => updateActive({ greeting: e.target.value })} rows={3} />
+            <Textarea id="greeting" value={active.greeting} onChange={(e) => void updateActive({ greeting: e.target.value })} rows={3} />
           </div>
         </div>
         <div className="space-y-4">

@@ -15,4 +15,14 @@ export default defineConfig({
     // nitro/vite builds from this
     server: { entry: "server" },
   },
+  vite: {
+    server: {
+      proxy: {
+        "/api/admin": {
+          target: process.env.SUPPORT_API_URL || "http://127.0.0.1:8081",
+          changeOrigin: true,
+        },
+      },
+    },
+  },
 });

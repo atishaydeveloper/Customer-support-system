@@ -1,11 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { ActionBadge, SeverityBadge } from "@/components/admin/badges";
 import { Badge } from "@/components/ui/badge";
-import { conversations } from "@/lib/mock-data";
+import type { Conversation } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
+import { useCompany } from "@/lib/company-context";
+import { fetchCompanyConversations } from "@/lib/admin-api";
 
 export const Route = createFileRoute("/admin/conversations")({
   head: () => ({ meta: [
@@ -23,11 +25,31 @@ export const Route = createFileRoute("/admin/conversations")({
 const filters = ["All", "Escalated", "Open", "Resolved"] as const;
 
 function Conversations() {
+  const { active } = useCompany();
   const { id } = Route.useSearch();
   const [filter, setFilter] = useState<(typeof filters)[number]>("All");
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let ignore = false;
+    setLoading(true);
+    void fetchCompanyConversations(active.id)
+      .then((res) => {
+        if (!ignore) setConversations(res ?? []);
+      })
+      .catch((err) => {
+        console.error("fetchCompanyConversations failed:", err);
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+    return () => { ignore = true; };
+  }, [active.id]);
+
   const list = conversations.filter((c) =>
     filter === "All" ? true : filter === "Escalated" ? c.escalated : filter === "Open" ? c.resolution === "unresolved" : c.resolution === "resolved");
-  const sel = conversations.find((c) => c.id === id) ?? list[0] ?? conversations[0]!;
+  const sel = conversations.find((c) => c.id === id) ?? list[0] ?? conversations[0] ?? null;
 
   return (
     <>
@@ -38,64 +60,80 @@ function Conversations() {
           ))}
         </div>
       </PageHeader>
-      <div className="grid gap-6 lg:grid-cols-[260px_1fr] 2xl:grid-cols-[300px_1fr_320px]">
-        <ul className="space-y-2">
-          {list.map((c) => (
-            <li key={c.id}>
-              <Link to="/admin/conversations" search={{ id: c.id }}
-                className={cn("block rounded-xl border bg-card p-4 transition hover:border-primary", sel.id === c.id && "border-primary shadow-soft")}>
-                <div className="flex items-center justify-between"><span className="font-medium">{c.customer}</span><span className="text-xs text-muted-foreground">{c.updated}</span></div>
-                <p className="mt-1 truncate text-sm text-muted-foreground">{c.subject}</p>
-                <div className="mt-3 flex gap-1.5"><Badge variant="outline" className="font-normal">{c.intent}</Badge><SeverityBadge s={c.severity} /></div>
-              </Link>
-            </li>
-          ))}
-        </ul>
 
-        <section className="flex min-h-[520px] flex-col rounded-xl border bg-paper">
-          <div className="border-b p-5">
-            <div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground">{sel.id}</span>{sel.escalated && <Badge variant="danger">Escalated</Badge>}</div>
-            <h2 className="mt-1 text-2xl">{sel.subject}</h2>
-            <p className="text-sm text-muted-foreground">{sel.customer} · {sel.email}</p>
-          </div>
-          <div className="flex-1 space-y-4 p-5">
-            {sel.messages.map((m, i) => (
-              <div key={i} className={cn("flex", m.role === "customer" ? "justify-start" : "justify-end")}>
-                <div className={cn("max-w-[80%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed", m.role === "customer" ? "rounded-bl-md bg-card border" : "rounded-br-md bg-ink text-ink-foreground")}>
-                  {m.text.includes("Screenshot") && <span className="mb-1 flex items-center gap-1 text-xs opacity-70"><ImageIcon className="h-3 w-3" /> screenshot.png</span>}
-                  {m.text}
-                </div>
-              </div>
+      {loading ? (
+        <div className="rounded-xl border bg-card p-12 text-center text-muted-foreground shadow-soft">
+          Loading conversations from database…
+        </div>
+      ) : conversations.length === 0 ? (
+        <div className="rounded-xl border bg-card p-12 text-center text-muted-foreground shadow-soft">
+          <p className="font-medium text-foreground">No conversations found</p>
+          <p className="mt-1 text-sm">No customer conversations have been created for {active.name} yet.</p>
+        </div>
+      ) : !sel ? (
+        <div className="rounded-xl border bg-card p-12 text-center text-muted-foreground shadow-soft">
+          No conversations match the selected filter.
+        </div>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-[260px_1fr] 2xl:grid-cols-[300px_1fr_320px]">
+          <ul className="space-y-2">
+            {list.map((c) => (
+              <li key={c.id}>
+                <Link to="/admin/conversations" search={{ id: c.id }}
+                  className={cn("block rounded-xl border bg-card p-4 transition hover:border-primary", sel.id === c.id && "border-primary shadow-soft")}>
+                  <div className="flex items-center justify-between"><span className="font-medium">{c.customer}</span><span className="text-xs text-muted-foreground">{c.updated}</span></div>
+                  <p className="mt-1 truncate text-sm text-muted-foreground">{c.subject}</p>
+                  <div className="mt-3 flex gap-1.5"><Badge variant="outline" className="font-normal">{c.intent}</Badge><SeverityBadge s={c.severity} /></div>
+                </Link>
+              </li>
             ))}
-          </div>
-        </section>
+          </ul>
 
-        <aside className="space-y-4 lg:col-span-2 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0 2xl:col-span-1 2xl:block 2xl:space-y-4">
-          <Panel title="Case state">
-            <Row k="Intent" v={sel.intent} />
-            <Row k="Severity" v={<SeverityBadge s={sel.severity} />} />
-            <Row k="Next action" v={<ActionBadge a={sel.action} />} />
-            <Row k="Resolution" v={<span className="capitalize">{sel.resolution}</span>} />
-            <Row k="Satisfaction" v={<span className="capitalize">{sel.satisfaction}</span>} />
-          </Panel>
-          <Panel title="Reasoning"><p className="text-sm leading-relaxed text-muted-foreground">{sel.reasoning}</p></Panel>
-          <Panel title="Collected">
-            <ul className="space-y-1 text-sm">{sel.collected.map((x) => <li key={x}>• {x}</li>)}</ul>
-            {sel.gaps.length > 0 && (<><p className="eyebrow mt-3 mb-1">Still needed</p><ul className="space-y-1 text-sm text-destructive">{sel.gaps.map((x) => <li key={x}>• {x}</li>)}</ul></>)}
-          </Panel>
-          {sel.searchQuery && (
-            <Panel title="Evidence">
-              <p className="mb-3 rounded-md bg-muted px-2 py-1.5 font-mono text-xs">“{sel.searchQuery}”</p>
-              <ul className="space-y-2">{sel.evidence?.map((e) => (
-                <li key={e.section} className="rounded-lg border bg-card p-2.5 text-sm">
-                  <div className="flex items-center justify-between gap-2"><span className="font-medium">{e.doc}</span><Badge variant={e.relevance === "high" ? "success" : "warning"} className="font-normal">{e.relevance}</Badge></div>
-                  <p className="mt-0.5 font-mono text-xs text-muted-foreground">{e.section} · p.{e.pages}</p>
-                </li>))}
-              </ul>
+          <section className="flex min-h-[520px] flex-col rounded-xl border bg-paper">
+            <div className="border-b p-5">
+              <div className="flex items-center gap-2"><span className="font-mono text-xs text-muted-foreground">{sel.id}</span>{sel.escalated && <Badge variant="danger">Escalated</Badge>}</div>
+              <h2 className="mt-1 text-2xl">{sel.subject}</h2>
+              <p className="text-sm text-muted-foreground">{sel.customer} · {sel.email}</p>
+            </div>
+            <div className="flex-1 space-y-4 p-5">
+              {sel.messages.map((m, i) => (
+                <div key={i} className={cn("flex", m.role === "customer" ? "justify-start" : "justify-end")}>
+                  <div className={cn("max-w-[80%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed", m.role === "customer" ? "rounded-bl-md bg-card border" : "rounded-br-md bg-ink text-ink-foreground")}>
+                    {m.text.includes("Screenshot") && <span className="mb-1 flex items-center gap-1 text-xs opacity-70"><ImageIcon className="h-3 w-3" /> screenshot.png</span>}
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <aside className="space-y-4 lg:col-span-2 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0 2xl:col-span-1 2xl:block 2xl:space-y-4">
+            <Panel title="Case state">
+              <Row k="Intent" v={sel.intent} />
+              <Row k="Severity" v={<SeverityBadge s={sel.severity} />} />
+              <Row k="Next action" v={<ActionBadge a={sel.action} />} />
+              <Row k="Resolution" v={<span className="capitalize">{sel.resolution}</span>} />
+              <Row k="Satisfaction" v={<span className="capitalize">{sel.satisfaction}</span>} />
             </Panel>
-          )}
-        </aside>
-      </div>
+            <Panel title="Reasoning"><p className="text-sm leading-relaxed text-muted-foreground">{sel.reasoning}</p></Panel>
+            <Panel title="Collected">
+              <ul className="space-y-1 text-sm">{(sel.collected || []).map((x) => <li key={x}>• {x}</li>)}</ul>
+              {(sel.gaps?.length ?? 0) > 0 && (<><p className="eyebrow mt-3 mb-1">Still needed</p><ul className="space-y-1 text-sm text-destructive">{(sel.gaps || []).map((x) => <li key={x}>• {x}</li>)}</ul></>)}
+            </Panel>
+            {sel.searchQuery && (
+              <Panel title="Evidence">
+                <p className="mb-3 rounded-md bg-muted px-2 py-1.5 font-mono text-xs">“{sel.searchQuery}”</p>
+                <ul className="space-y-2">{sel.evidence?.map((e) => (
+                  <li key={e.section} className="rounded-lg border bg-card p-2.5 text-sm">
+                    <div className="flex items-center justify-between gap-2"><span className="font-medium">{e.doc}</span><Badge variant={e.relevance === "high" ? "success" : "warning"} className="font-normal">{e.relevance}</Badge></div>
+                    <p className="mt-0.5 font-mono text-xs text-muted-foreground">{e.section} · p.{e.pages}</p>
+                  </li>))}
+                </ul>
+              </Panel>
+            )}
+          </aside>
+        </div>
+      )}
     </>
   );
 }

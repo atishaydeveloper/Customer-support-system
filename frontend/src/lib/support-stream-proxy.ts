@@ -43,10 +43,12 @@ export async function proxySupportStream(request: Request): Promise<Response> {
       const rawId = form.get("conversation_id");
       if (rawId !== null && typeof rawId !== "string") throw new Error("Invalid conversation reference.");
       id = rawId ?? undefined;
+      const rawCompanyId = form.get("company_id");
       body = new FormData();
       body.set("message", validateMessage(form.get("message"), !!image));
       if (image) body.set("image", image, image.name);
       if (id !== undefined) body.set("conversation_id", id);
+      if (rawCompanyId && typeof rawCompanyId === "string") body.set("company_id", rawCompanyId);
     } else if (request.headers.get("content-type")?.includes("application/json")) {
       const data: unknown = await incoming.json();
       if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid message.");
@@ -54,7 +56,12 @@ export async function proxySupportStream(request: Request): Promise<Response> {
       const rawId = fields["conversation_id"];
       if (rawId !== undefined && typeof rawId !== "string") throw new Error("Invalid conversation reference.");
       id = rawId;
-      body = JSON.stringify({ message: validateMessage(fields["message"], false), ...(id !== undefined ? { conversation_id: id } : {}) });
+      const companyId = fields["company_id"];
+      body = JSON.stringify({
+        message: validateMessage(fields["message"], false),
+        ...(id !== undefined ? { conversation_id: id } : {}),
+        ...(typeof companyId === "string" ? { company_id: companyId } : {}),
+      });
     } else return fail("Unsupported message format.", 415);
     if (id !== undefined && (!id.trim() || id.length > 200)) throw new Error("Invalid conversation reference.");
   } catch (e) { return fail(e instanceof Error ? e.message : "Invalid message.", 422); }

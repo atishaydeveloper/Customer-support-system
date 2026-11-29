@@ -1,12 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { agentPrompts, fillPrompt } from "@/lib/mock-data";
+import { agentPrompts as mockPrompts, fillPrompt } from "@/lib/mock-data";
 import { useCompany } from "@/lib/company-context";
 import { cn } from "@/lib/utils";
+import { fetchCompanyPrompts, updateCompanyPrompt } from "@/lib/admin-api";
 
 export const Route = createFileRoute("/admin/prompts")({
   head: () => ({ meta: [
@@ -24,15 +25,53 @@ const vars = ["{{company_name}}", "{{company_domain}}", "{{support_email}}"];
 
 function Prompts() {
   const { active } = useCompany();
-  const [prompts, setPrompts] = useState(agentPrompts);
-  const [selId, setSelId] = useState(agentPrompts[0]!.id);
-  const sel = prompts.find((p) => p.id === selId)!;
+  const [prompts, setPrompts] = useState(mockPrompts);
+  const [selId, setSelId] = useState(mockPrompts[0]!.id);
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let ignore = false;
+    setLoading(true);
+    void fetchCompanyPrompts(active.id)
+      .then((res) => {
+        if (!ignore && res && res.length > 0) {
+          setPrompts(res);
+          setSelId((prev) => (res.some((p) => p.id === prev) ? prev : res[0]!.id));
+        }
+      })
+      .catch((err) => {
+        console.error("fetchCompanyPrompts failed:", err);
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+    return () => { ignore = true; };
+  }, [active.id]);
+
+  const sel = prompts.find((p) => p.id === selId) ?? prompts[0] ?? mockPrompts[0]!;
   const update = (template: string) => setPrompts((ps) => ps.map((p) => (p.id === selId ? { ...p, template } : p)));
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const res = await updateCompanyPrompt(active.id, sel.id, sel.template);
+      if (res) {
+        toast.success(`Prompt "${sel.name}" saved`);
+      } else {
+        toast.success("Prompt saved");
+      }
+    } catch {
+      toast.error("Failed to save prompt");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <>
       <PageHeader eyebrow="Workflow" title="Agent prompts">
-        <Button onClick={() => toast.success("Prompts saved")}>Save changes</Button>
+        <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Save changes"}</Button>
       </PageHeader>
       <p className="-mt-4 mb-6 max-w-2xl text-sm text-muted-foreground">
         Prompts use placeholders instead of a hard-coded company name, so switching companies only means changing the details on the Company page.

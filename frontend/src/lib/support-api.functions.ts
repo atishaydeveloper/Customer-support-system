@@ -37,12 +37,32 @@ async function call<T>(token: string, path: string, init?: RequestInit): Promise
 
 // The customer's own sign-in token is forwarded; the backend validates it.
 const tok = (d: unknown) => String((d as { token?: unknown })?.token ?? "");
-type StartIn = { token: string; message: string; image?: SupportImage | null };
+type StartIn = { token: string; message: string; image?: SupportImage | null; company_id?: string };
 type ContinueIn = StartIn & { conversation_id: string };
 
 export const startConversation = createServerFn({ method: "POST" })
-  .inputValidator((d: StartIn) => { const i = validateImage(d.image); return { token: tok(d), message: validateMessage(d.message, !!i), image: i }; })
-  .handler(({ data }) => call<ChatResponse>(data.token, "/api/conversations", supportRequestBody({ message: data.message }, data.image)));
+  .inputValidator((d: StartIn) => {
+    const i = validateImage(d.image);
+    return {
+      token: tok(d),
+      message: validateMessage(d.message, !!i),
+      image: i,
+      company_id: d.company_id ? String(d.company_id) : undefined,
+    };
+  })
+  .handler(({ data }) =>
+    call<ChatResponse>(
+      data.token,
+      "/api/conversations",
+      supportRequestBody(
+        {
+          message: data.message,
+          ...(data.company_id ? { company_id: data.company_id } : {}),
+        },
+        data.image,
+      ),
+    ),
+  );
 
 export const continueConversation = createServerFn({ method: "POST" })
   .inputValidator((d: ContinueIn) => { const i = validateImage(d.image); return { token: tok(d), conversation_id: String(d.conversation_id), message: validateMessage(d.message, !!i), image: i }; })

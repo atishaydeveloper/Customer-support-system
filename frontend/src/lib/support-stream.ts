@@ -3,7 +3,7 @@ import { friendlyError, isEscalated, type ChatResponse, type JsonValue } from ".
 import { completedReply, type ReplyUpdate } from "./support-replies";
 import { supportRequestBody, validateImage, validateMessage, type SupportImage } from "./support-request";
 
-export type StreamRequest = { token: string; message: string; image: SupportImage | null; conversation_id?: string; signal?: AbortSignal };
+export type StreamRequest = { token: string; message: string; image: SupportImage | null; conversation_id?: string; company_id?: string; signal?: AbortSignal };
 type Fallback = () => Promise<{ ok: true; data: ChatResponse } | { ok: false; error: string }>;
 
 // Parse SSE lines rather than chunks, including split UTF-8 and CRLF delimiters.
@@ -57,7 +57,11 @@ const completeSchema = z.object({
 export async function* streamReply(request: StreamRequest, fallback: Fallback): AsyncGenerator<ReplyUpdate> {
   const image = validateImage(request.image);
   const message = validateMessage(request.message, !!image);
-  const init = supportRequestBody({ message, ...(request.conversation_id ? { conversation_id: request.conversation_id } : {}) }, image);
+  const init = supportRequestBody({
+    message,
+    ...(request.conversation_id ? { conversation_id: request.conversation_id } : {}),
+    ...(request.company_id ? { company_id: request.company_id } : {}),
+  }, image);
   const response = await fetch("/api/support/stream", {
     ...init, ...(request.signal ? { signal: request.signal } : {}), cache: "no-store",
     headers: { authorization: `Bearer ${request.token}`, accept: "text/event-stream", ...(image ? {} : { "content-type": "application/json" }) },

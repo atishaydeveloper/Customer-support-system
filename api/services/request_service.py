@@ -6,6 +6,7 @@ def create_request(
     conversation_id: str,
     original_query: dict,
     idempotency_key: str | None = None,
+    company_id: str = "crackers",
 ) -> str:
     """
     Create a new independent customer request.
@@ -21,14 +22,16 @@ def create_request(
             """
             INSERT INTO public.conversation_requests (
                 conversation_id,
+                company_id,
                 original_query,
                 status
             )
-            VALUES (%s, %s, %s)
+            VALUES (%s, %s, %s, %s)
             RETURNING request_id
             """,
             (
                 conversation_id,
+                company_id,
                 Jsonb(payload),
                 "processing",
             ),

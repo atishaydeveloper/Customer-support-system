@@ -1,8 +1,19 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { SeverityBadge } from "@/components/admin/badges";
-import { conversations, weeklyVolume, documents } from "@/lib/mock-data";
 import { useCompany } from "@/lib/company-context";
+import { fetchCompanyMetrics, type CompanyMetrics } from "@/lib/admin-api";
+
+const defaultVolume = [
+  { day: "Mon", conversations: 0, escalated: 0 },
+  { day: "Tue", conversations: 0, escalated: 0 },
+  { day: "Wed", conversations: 0, escalated: 0 },
+  { day: "Thu", conversations: 0, escalated: 0 },
+  { day: "Fri", conversations: 0, escalated: 0 },
+  { day: "Sat", conversations: 0, escalated: 0 },
+  { day: "Sun", conversations: 0, escalated: 0 },
+];
 
 export const Route = createFileRoute("/admin/")({
   head: () => ({ meta: [
@@ -18,14 +29,36 @@ export const Route = createFileRoute("/admin/")({
 
 function Overview() {
   const { active } = useCompany();
-  const max = Math.max(...weeklyVolume.map((d) => d.conversations));
-  const stats = [
-    { k: "Conversations (7d)", v: "1,050", d: "+8% vs last week" },
-    { k: "Resolved by assistant", v: "87%", d: "914 conversations" },
-    { k: "Escalated to team", v: "74", d: "7.0% of total" },
-    { k: "Active documents", v: String(documents.filter((d) => d.active).length), d: active.index },
+  const [metrics, setMetrics] = useState<CompanyMetrics | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let ignore = false;
+    setLoading(true);
+    void fetchCompanyMetrics(active.id)
+      .then((res) => {
+        if (!ignore && res) setMetrics(res);
+      })
+      .catch((err) => {
+        console.error("fetchCompanyMetrics failed:", err);
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+    return () => { ignore = true; };
+  }, [active.id]);
+
+  const stats = metrics?.stats ?? [
+    { k: "Conversations (7d)", v: loading ? "…" : "0", d: "0 all time" },
+    { k: "Resolved by assistant", v: loading ? "…" : "0%", d: "0 conversations" },
+    { k: "Escalated to team", v: loading ? "…" : "0", d: "0% of total" },
+    { k: "Active documents", v: loading ? "…" : "0", d: active.index },
   ];
-  const escalated = conversations.filter((c) => c.escalated);
+
+  const volume = metrics?.weeklyVolume ?? defaultVolume;
+  const max = Math.max(1, ...volume.map((d) => d.conversations));
+
+  const needsTeam = metrics?.needsTeam ?? [];
   return (
     <>
       <PageHeader eyebrow={active.name} title="Overview" />
@@ -48,7 +81,7 @@ function Overview() {
             </div>
           </div>
           <div className="flex h-48 items-end gap-4">
-            {weeklyVolume.map((d) => (
+            {volume.map((d) => (
               <div key={d.day} className="flex flex-1 flex-col items-center gap-2">
                 <div className="flex h-40 w-full items-end gap-1">
                   <div className="flex-1 rounded-t bg-primary" style={{ height: `${(d.conversations / max) * 100}%` }} />
@@ -62,14 +95,20 @@ function Overview() {
         <div className="rounded-xl border bg-card p-6 shadow-soft">
           <h2 className="mb-4 text-xl">Needs your team</h2>
           <ul className="divide-y">
-            {escalated.map((c) => (
-              <li key={c.id}>
-                <Link to="/admin/conversations" search={{ id: c.id }} className="flex items-center justify-between gap-3 py-3 hover:text-primary">
-                  <div className="min-w-0"><p className="truncate font-medium">{c.subject}</p><p className="text-sm text-muted-foreground">{c.customer} · {c.updated}</p></div>
-                  <SeverityBadge s={c.severity} />
-                </Link>
+            {needsTeam.length === 0 ? (
+              <li className="py-8 text-center text-sm text-muted-foreground">
+                No escalated cases requiring attention right now.
               </li>
-            ))}
+            ) : (
+              needsTeam.map((c) => (
+                <li key={c.id}>
+                  <Link to="/admin/conversations" search={{ id: c.id }} className="flex items-center justify-between gap-3 py-3 hover:text-primary">
+                    <div className="min-w-0"><p className="truncate font-medium">{c.subject}</p><p className="text-sm text-muted-foreground">{c.customer} · {c.updated}</p></div>
+                    <SeverityBadge s={c.severity} />
+                  </Link>
+                </li>
+              ))
+            )}
           </ul>
         </div>
       </div>

@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileText, Upload, Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/admin/PageHeader";
@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { documents as seed, pipelineSteps, type KbDocument } from "@/lib/mock-data";
 import { useCompany } from "@/lib/company-context";
+import { fetchCompanyDocuments, toggleDocumentActive, uploadCompanyDocument } from "@/lib/admin-api";
 
 export const Route = createFileRoute("/admin/knowledge")({
   head: () => ({ meta: [
@@ -25,19 +26,74 @@ const statusVariant = { indexed: "success", processing: "warning", failed: "dang
 
 function Knowledge() {
   const { active } = useCompany();
-  const [docs, setDocs] = useState<KbDocument[]>(seed);
+  const [docs, setDocs] = useState<KbDocument[]>([]);
+  const [loading, setLoading] = useState(true);
   const [ingest, setIngest] = useState<{ name: string; step: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  async function upload(f: File) {
-    for (let i = 0; i <= pipelineSteps.length; i++) {
-      setIngest({ name: f.name, step: i });
-      await new Promise((r) => setTimeout(r, 550));
+  const refreshDocuments = async () => {
+    try {
+      const live = await fetchCompanyDocuments(active.id);
+      setDocs(live ?? []);
+    } catch (err) {
+      console.error("refreshDocuments failed:", err);
     }
-    setDocs((d) => [{ id: crypto.randomUUID(), title: f.name.replace(/\.pdf$/i, ""), version: "1.0", effectiveDate: new Date().toISOString().slice(0, 10), pages: 12, chunks: 54, status: "indexed", active: true, category: "New" }, ...d]);
-    setIngest(null);
-    toast.success(`${f.name} is now searchable`);
+  };
+
+  useEffect(() => {
+    let ignore = false;
+    setLoading(true);
+    void fetchCompanyDocuments(active.id)
+      .then((res) => {
+        if (!ignore) setDocs(res ?? []);
+      })
+      .catch((err) => {
+        console.error("fetchCompanyDocuments failed:", err);
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+    return () => { ignore = true; };
+  }, [active.id]);
+
+  async function upload(f: File) {
+    try {
+      setIngest({ name: f.name, step: 0 });
+
+      // Trigger actual background ingestion on backend
+      const uploadPromise = uploadCompanyDocument(active.id, f);
+
+      // Animate progress steps while ingestion completes
+      for (let i = 1; i < pipelineSteps.length; i++) {
+        setIngest({ name: f.name, step: i });
+        await new Promise((r) => setTimeout(r, 600));
+      }
+
+      const created = await uploadPromise;
+      setDocs((all) => [created, ...all.filter((x) => x.id !== created.id)]);
+      setIngest({ name: f.name, step: pipelineSteps.length });
+      await new Promise((r) => setTimeout(r, 300));
+      setIngest(null);
+      toast.success(`${f.name} uploaded and queued for indexing`);
+      void refreshDocuments();
+    } catch (err: any) {
+      setIngest(null);
+      toast.error(`Failed to ingest ${f.name}: ${err?.message || "Upload error"}`);
+    }
   }
+
+  const handleToggle = async (id: string, nextActive: boolean) => {
+    setDocs((all) =>
+      all.map((x) =>
+        x.id === id ? { ...x, active: nextActive, status: nextActive ? "indexed" : "inactive" } : x
+      )
+    );
+    const ok = await toggleDocumentActive(active.id, id, nextActive);
+    if (!ok) {
+      toast.error("Failed to update document status");
+      void refreshDocuments();
+    }
+  };
 
   const totalChunks = docs.filter((d) => d.active).reduce((a, d) => a + d.chunks, 0);
 
@@ -76,17 +132,31 @@ function Knowledge() {
             <tr>{["Document", "Version", "Effective", "Pages", "Chunks", "Status", "Active"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
           </thead>
           <tbody className="divide-y">
-            {docs.map((d) => (
-              <tr key={d.id} className={d.active ? "" : "opacity-60"}>
-                <td className="px-4 py-3"><div className="flex items-center gap-3"><FileText className="h-4 w-4 text-primary" /><div><p className="font-medium">{d.title}</p><p className="text-xs text-muted-foreground">{d.category}</p></div></div></td>
-                <td className="px-4 py-3 font-mono">v{d.version}</td>
-                <td className="px-4 py-3 font-mono text-muted-foreground">{d.effectiveDate}</td>
-                <td className="px-4 py-3">{d.pages}</td>
-                <td className="px-4 py-3">{d.chunks}</td>
-                <td className="px-4 py-3"><Badge variant={statusVariant[d.status]} className="capitalize">{d.status}</Badge></td>
-                <td className="px-4 py-3"><Switch checked={d.active} onCheckedChange={(v) => setDocs((all) => all.map((x) => x.id === d.id ? { ...x, active: v, status: v ? "indexed" : "inactive" } : x))} /></td>
+            {loading ? (
+              <tr>
+                <td colSpan={7} className="py-8 text-center text-muted-foreground">
+                  Loading company documents…
+                </td>
               </tr>
-            ))}
+            ) : docs.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="py-12 text-center text-muted-foreground">
+                  No documents in this company's knowledge base yet. Upload a PDF above to begin.
+                </td>
+              </tr>
+            ) : (
+              docs.map((d) => (
+                <tr key={d.id} className={d.active ? "" : "opacity-60"}>
+                  <td className="px-4 py-3"><div className="flex items-center gap-3"><FileText className="h-4 w-4 text-primary" /><div><p className="font-medium">{d.title}</p><p className="text-xs text-muted-foreground">{d.category}</p></div></div></td>
+                  <td className="px-4 py-3 font-mono">v{d.version}</td>
+                  <td className="px-4 py-3 font-mono text-muted-foreground">{d.effectiveDate}</td>
+                  <td className="px-4 py-3">{d.pages}</td>
+                  <td className="px-4 py-3">{d.chunks}</td>
+                  <td className="px-4 py-3"><Badge variant={statusVariant[d.status]} className="capitalize">{d.status}</Badge></td>
+                  <td className="px-4 py-3"><Switch checked={d.active} onCheckedChange={(v) => void handleToggle(d.id, v)} /></td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>

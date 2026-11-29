@@ -29,7 +29,8 @@ export function canContinueConversation(status: string, _requiresInput?: boolean
   return true;
 }
 
-export function conversationStoreKey(userId: string): string {
+export function conversationStoreKey(userId: string, companyId?: string): string {
+  if (companyId) return `relay.conversation_id.${userId}.${companyId}`;
   return `relay.conversation_id.${userId}`;
 }
 

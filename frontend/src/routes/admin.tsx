@@ -48,7 +48,7 @@ function AdminLayout() {
             </Link>
           ))}
         </nav>
-        <Link to="/support" className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm opacity-70 hover:opacity-100">
+        <Link to="/support" search={{ company: active.id }} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm opacity-70 hover:opacity-100">
           <ExternalLink className="h-4 w-4" /> Open customer chat
         </Link>
       </aside>

@@ -51,16 +51,33 @@ class InMemoryConnection:
 
         # 1. conversation_ownership
         if "INSERT INTO PUBLIC.CONVERSATION_OWNERSHIP" in norm:
-            conv_id, user_id = params
+            conv_id = params[0]
+            user_id = params[1]
+            company_id = params[2] if len(params) > 2 else "crackers"
             self.db["ownership"][conv_id] = {
                 "conversation_id": conv_id,
                 "user_id": user_id,
+                "company_id": company_id,
                 "status": "active",
                 "last_message_preview": None,
                 "created_at": now,
                 "updated_at": now,
             }
             return MockQueryResult([])
+
+        if "FROM PUBLIC.COMPANIES" in norm:
+            cid = params[0] if params else "crackers"
+            return MockQueryResult([{
+                "id": cid,
+                "name": "Crackers" if cid == "crackers" else cid.title(),
+                "domain": f"{cid}.shop",
+                "support_email": f"support@{cid}.shop",
+                "tagline": "Test tagline",
+                "greeting": "Test greeting",
+                "index": "crackers-customer-support-v2",
+                "created_at": now,
+                "updated_at": now,
+            }])
 
         if "SELECT EXISTS" in norm and "FROM PUBLIC.CONVERSATION_OWNERSHIP" in norm:
             conv_id, user_id = params
@@ -98,12 +115,17 @@ class InMemoryConnection:
 
         # 2. conversation_requests
         if "INSERT INTO PUBLIC.CONVERSATION_REQUESTS" in norm:
-            conv_id, orig_q, status = params
+            if len(params) == 4:
+                conv_id, company_id, orig_q, status = params
+            else:
+                conv_id, orig_q, status = params
+                company_id = "crackers"
             actual_dict = orig_q.obj if hasattr(orig_q, "obj") else (orig_q if isinstance(orig_q, dict) else {})
             req_id = str(uuid4())
             rec = {
                 "request_id": req_id,
                 "conversation_id": conv_id,
+                "company_id": company_id,
                 "original_query": actual_dict,
                 "intent": None,
                 "status": status,

@@ -106,6 +106,7 @@ def vector_search(
     search_client: SearchClient,
     query_embedding: list[float],
     top_k: int = TOP_K,
+    company_id: str | None = None,
 ):
     vector_query = VectorizedQuery(
         vector=query_embedding,
@@ -113,10 +114,14 @@ def vector_search(
         fields=VECTOR_FIELD,
     )
 
+    search_filter = "is_active eq true"
+    if company_id:
+        search_filter += f" and company_id eq '{company_id}'"
+
     results = search_client.search(
         search_text=None,
         vector_queries=[vector_query],
-        filter="is_active eq true",
+        filter=search_filter,
         select=[
             "chunk_id",
             "document_id",
@@ -136,6 +141,7 @@ def hybrid_search(
     query: str,
     query_embedding: list[float],
     top_k: int = TOP_K,
+    company_id: str | None = None,
 ):
 
     vector_query = VectorizedQuery(
@@ -144,10 +150,14 @@ def hybrid_search(
         fields=VECTOR_FIELD,
     )
 
+    search_filter = "is_active eq true"
+    if company_id:
+        search_filter += f" and company_id eq '{company_id}'"
+
     results = search_client.search(
         search_text=query,
         vector_queries=[vector_query],
-        filter="is_active eq true",
+        filter=search_filter,
         select=[
             "chunk_id",
             "document_id",
@@ -162,7 +172,7 @@ def hybrid_search(
 
     return list(results)
 
-def semantic_search(search_client, query, query_embedding, top_k=TOP_K):
+def semantic_search(search_client, query, query_embedding, top_k=TOP_K, company_id: str | None = None):
 
     vector_query = VectorizedQuery(
         vector=query_embedding,
@@ -170,12 +180,16 @@ def semantic_search(search_client, query, query_embedding, top_k=TOP_K):
         fields=VECTOR_FIELD,
     )
 
+    search_filter = "is_active eq true"
+    if company_id:
+        search_filter += f" and company_id eq '{company_id}'"
+
     results = search_client.search(
         search_text=query,
         vector_queries=[vector_query],
         query_type="semantic",
         semantic_configuration_name="crackers-semantic-config",
-        filter="is_active eq true",
+        filter=search_filter,
         select=[
             "chunk_id",
             "document_id",
@@ -260,7 +274,7 @@ EVALUATION_QUERIES = [
     "Can I cancel an order that has already been shipped?",
 ]
 
-def search_docs(query):
+def search_docs(query, company_id: str | None = None):
     search_client = create_search_client()
     embedding_client = create_embedding_client()
 
@@ -273,7 +287,8 @@ def search_docs(query):
         search_client,
         query,
         query_embedding,
-        top_k=5
+        top_k=5,
+        company_id=company_id,
     )
 
     return semantic_res

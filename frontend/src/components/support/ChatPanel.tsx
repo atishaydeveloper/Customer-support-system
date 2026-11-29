@@ -32,7 +32,8 @@ export function ChatPanel({ compact = false }: { compact?: boolean }) {
 
 function Chat({ compact, userId }: { compact: boolean; userId: string }) {
   const { active } = useCompany();
-  const store = conversationStoreKey(userId);
+  const store = conversationStoreKey(userId, active?.id);
+  const legacyStore = conversationStoreKey(userId);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [convId, setConvId] = useState<string | null>(null);
@@ -104,6 +105,7 @@ function Chat({ compact, userId }: { compact: boolean; userId: string }) {
         setHandedOver(isEscalated(result.data.status));
       } else if (result.status === 404) {
         localStorage.removeItem(store);
+        localStorage.removeItem(legacyStore);
         setConvId(null); setMsgs([]); setEnded(false); setHandedOver(false);
       } else {
         setError({ text: result.error, retry: "", image: null, restoreId: id });
@@ -113,14 +115,14 @@ function Chat({ compact, userId }: { compact: boolean; userId: string }) {
     } finally {
       if (version === requestVersion.current) setWaiting(false);
     }
-  }, [store]);
+  }, [store, legacyStore]);
 
   // Restore the last conversation after reload.
   useEffect(() => {
-    const id = localStorage.getItem(store);
+    const id = localStorage.getItem(store) || localStorage.getItem(legacyStore);
     if (!id) return;
     void restore(id);
-  }, [store, restore]);
+  }, [store, legacyStore, restore]);
 
   async function send(text: string, att: Attach | null = image, isRetry = false) {
     const message = text.trim();
@@ -140,8 +142,14 @@ function Chat({ compact, userId }: { compact: boolean; userId: string }) {
       if (version !== requestVersion.current) return;
       const fallback = () => convId
         ? continueConversation({ data: { token, conversation_id: convId, message, image: payload } })
-        : startConversation({ data: { token, message, image: payload } });
-      const response = await consumeReplyUpdates(streamReply({ token, message, image: payload, signal: controller.signal, ...(convId ? { conversation_id: convId } : {}) }, fallback), (text) => {
+        : startConversation({ data: { token, message, image: payload, company_id: active?.id } });
+      const response = await consumeReplyUpdates(streamReply({
+        token,
+        message,
+        image: payload,
+        signal: controller.signal,
+        ...(convId ? { conversation_id: convId } : { company_id: active?.id }),
+      }, fallback), (text) => {
         partial = text;
         if (version === requestVersion.current) setReplyText(text);
       }, (update) => {
@@ -172,6 +180,7 @@ function Chat({ compact, userId }: { compact: boolean; userId: string }) {
     requestVersion.current += 1;
     imageVersion.current += 1;
     localStorage.removeItem(store);
+    localStorage.removeItem(legacyStore);
     setMsgs([]); setConvId(null); setEnded(false); setHandedOver(false); setError(null); setReplyText(""); setWaiting(false);
     setInput(""); setImage(null); setFileNote(null); setReadingImage(false);
   }
@@ -226,6 +235,11 @@ function Chat({ compact, userId }: { compact: boolean; userId: string }) {
       </div>
 
       <div className={cn("border-t bg-card", compact ? "p-3" : "p-4")}>
+        {handedOver && !ended && (
+          <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground px-1">
+            <span>Our support team will follow up by email. You can continue chatting below.</span>
+          </div>
+        )}
         {ended ? (
           <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
             <span>{handedOver ? "This chat was handed to our team." : "This conversation has ended."}</span>

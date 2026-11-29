@@ -2,19 +2,20 @@ def register_conversation(
     pool,
     conversation_id: str,
     user_id: str,
+    company_id: str = "crackers",
 ) -> None:
     """
-    Associate a conversation with its authenticated owner.
+    Associate a conversation with its authenticated owner and target company.
     """
 
     with pool.connection() as connection:
         connection.execute(
             """
             INSERT INTO public.conversation_ownership
-                (conversation_id, user_id)
-            VALUES (%s, %s)
+                (conversation_id, user_id, company_id)
+            VALUES (%s, %s, %s)
             """,
-            (conversation_id, user_id),
+            (conversation_id, user_id, company_id),
         )
 
 
@@ -61,7 +62,8 @@ def get_user_conversations(
                 created_at,
                 updated_at,
                 status,
-                last_message_preview
+                last_message_preview,
+                company_id
             FROM public.conversation_ownership
             WHERE user_id = %s
             ORDER BY updated_at DESC
@@ -117,7 +119,8 @@ def get_conversation_metadata(
                 created_at,
                 updated_at,
                 status,
-                last_message_preview
+                last_message_preview,
+                company_id
             FROM public.conversation_ownership
             WHERE conversation_id = %s
               AND user_id = %s

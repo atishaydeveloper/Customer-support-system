@@ -26,6 +26,7 @@ from customer_support.api.schemas.responses import (
     ConversationMessage,
 )
 
+from customer_support.api.services.company_service import get_company
 from customer_support.api.services.ownership_service import (
     register_conversation,
     verify_conversation_owner,
@@ -385,12 +386,14 @@ def start_conversation(
         or "Customer"
     )
 
+    company_id = getattr(request, "company_id", None) or "crackers"
     conversation_id = str(uuid4())
 
     register_conversation(
         pool=pool,
         conversation_id=conversation_id,
         user_id=user_id,
+        company_id=company_id,
     )
 
     image_result = None
@@ -456,6 +459,8 @@ def start_conversation(
         "unavailable_information": [],
         "asked_questions": [],
         "customer_effort": "moderate",
+        "company_id": company_id,
+        "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
     }
 
     request_id = create_request(
@@ -463,6 +468,7 @@ def start_conversation(
         conversation_id=conversation_id,
         original_query=initial_state["original_customer_input"],
         idempotency_key=getattr(request, "idempotency_key", None),
+        company_id=company_id,
     )
 
     try:
@@ -559,12 +565,14 @@ def stream_start_conversation(
         or "Customer"
     )
 
+    company_id = getattr(request, "company_id", None) or "crackers"
     conversation_id = str(uuid4())
 
     register_conversation(
         pool=pool,
         conversation_id=conversation_id,
         user_id=user_id,
+        company_id=company_id,
     )
 
     image_result = None
@@ -630,6 +638,8 @@ def stream_start_conversation(
         "unavailable_information": [],
         "asked_questions": [],
         "customer_effort": "moderate",
+        "company_id": company_id,
+        "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
     }
 
     request_id = create_request(
@@ -637,6 +647,7 @@ def stream_start_conversation(
         conversation_id=conversation_id,
         original_query=initial_state["original_customer_input"],
         idempotency_key=getattr(request, "idempotency_key", None),
+        company_id=company_id,
     )
 
     config = _get_config(request_id)
@@ -841,6 +852,9 @@ def continue_conversation(
     if not is_owner:
         raise ConversationNotFoundError("Conversation not found.")
 
+    meta = get_conversation_metadata(pool, conversation_id, resolved_user_id)
+    company_id = (meta.get("company_id") if meta else None) or "crackers"
+
     # 2. Prevent concurrent processing within the same conversation.
     reap_stale_processing_requests(pool, conversation_id)
     in_flight = get_processing_requests(pool, conversation_id)
@@ -1001,6 +1015,8 @@ def continue_conversation(
             "unavailable_information": [],
             "asked_questions": [],
             "customer_effort": "moderate",
+            "company_id": company_id,
+            "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
         }
 
         new_request_id = create_request(
@@ -1008,6 +1024,7 @@ def continue_conversation(
             conversation_id=conversation_id,
             original_query=initial_state["original_customer_input"],
             idempotency_key=getattr(request, "idempotency_key", None),
+            company_id=company_id,
         )
 
         try:
@@ -1186,6 +1203,9 @@ def stream_continue_conversation(
 
     if not is_owner:
         raise ConversationNotFoundError("Conversation not found.")
+
+    meta = get_conversation_metadata(pool, conversation_id, resolved_user_id)
+    company_id = (meta.get("company_id") if meta else None) or "crackers"
 
     # 2. Prevent concurrent processing within the same conversation.
     reap_stale_processing_requests(pool, conversation_id)
@@ -1393,6 +1413,8 @@ def stream_continue_conversation(
                     "unavailable_information": [],
                     "asked_questions": [],
                     "customer_effort": "moderate",
+                    "company_id": company_id,
+                    "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
                 }
 
                 new_request_id = create_request(
@@ -1400,6 +1422,7 @@ def stream_continue_conversation(
                     conversation_id=conversation_id,
                     original_query=initial_state["original_customer_input"],
                     idempotency_key=getattr(request, "idempotency_key", None),
+                    company_id=company_id,
                 )
                 active_request_id = new_request_id
                 config = _get_config(new_request_id)

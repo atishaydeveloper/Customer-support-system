@@ -1,22 +1,49 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { companies as seed, type Company } from "./mock-data";
+import { fetchCompanies, updateCompanyDetails } from "./admin-api";
 
 interface Ctx {
   companies: Company[];
   active: Company;
   setActiveId: (id: string) => void;
-  updateActive: (patch: Partial<Company>) => void;
+  updateActive: (patch: Partial<Company>) => Promise<void>;
+  reloadCompanies: () => Promise<void>;
 }
 const CompanyCtx = createContext<Ctx | null>(null);
 
 export function CompanyProvider({ children }: { children: ReactNode }) {
-  const [list, setList] = useState(seed);
+  const [list, setList] = useState<Company[]>(seed);
   const [activeId, setActiveId] = useState(seed[0]!.id);
-  const active = list.find((c) => c.id === activeId) ?? list[0]!;
-  const updateActive = (patch: Partial<Company>) =>
+
+  const reloadCompanies = async () => {
+    try {
+      const live = await fetchCompanies();
+      if (live && live.length > 0) {
+        setList(live);
+        setActiveId((prev) => (live.some((c) => c.id === prev) ? prev : live[0]!.id));
+      }
+    } catch {
+      // Fallback to initial seed if backend is unreachable
+    }
+  };
+
+  useEffect(() => {
+    void reloadCompanies();
+  }, []);
+
+  const active = list.find((c) => c.id === activeId) ?? list[0] ?? seed[0]!;
+
+  const updateActive = async (patch: Partial<Company>) => {
     setList((l) => l.map((c) => (c.id === activeId ? { ...c, ...patch } : c)));
+    try {
+      await updateCompanyDetails(activeId, patch);
+    } catch (e) {
+      console.error("Failed to persist company update to backend:", e);
+    }
+  };
+
   return (
-    <CompanyCtx.Provider value={{ companies: list, active, setActiveId, updateActive }}>
+    <CompanyCtx.Provider value={{ companies: list, active, setActiveId, updateActive, reloadCompanies }}>
       {children}
     </CompanyCtx.Provider>
   );

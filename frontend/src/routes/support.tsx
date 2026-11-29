@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { ShieldCheck } from "lucide-react";
 import { ChatPanel } from "@/components/support/ChatPanel";
 import { useCompany } from "@/lib/company-context";
@@ -14,11 +15,21 @@ export const Route = createFileRoute("/support")({
       { name: "twitter:card", content: "summary" },
     ],
   }),
+  validateSearch: (s: Record<string, unknown>): { company?: string } =>
+    typeof s["company"] === "string" ? { company: s["company"] } : {},
   component: SupportPage,
 });
 
 function SupportPage() {
-  const { active } = useCompany();
+  const { company } = Route.useSearch();
+  const { active, setActiveId, companies } = useCompany();
+
+  useEffect(() => {
+    if (company && companies.some((c) => c.id === company)) {
+      setActiveId(company);
+    }
+  }, [company, companies, setActiveId]);
+
   return (
     <div className="grid h-screen grid-rows-[auto_1fr] bg-background md:grid-cols-[320px_1fr] md:grid-rows-1">
       <aside className="flex flex-col justify-between bg-ink p-6 text-ink-foreground md:p-8">

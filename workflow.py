@@ -298,10 +298,13 @@ def general_inquiry_handler(state: State) -> dict:
     )
 
     context = state.get("context", [])
+    company_id = state.get("company_id", "crackers")
+    company_info = state.get("company_info") or {}
+    company_name = company_info.get("name", "our company")
 
-    retrieve_context = search_docs(query)
+    retrieve_context = search_docs(query, company_id=company_id)
 
-    prompt = f"Customer Name: {state['name']}\nCustomer Conversation context: {context}\nLatest Customer Query: {query}\nRetrieved Company Documentation: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in the company's internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for the company's products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
+    prompt = f"Customer Name: {state['name']}\nCustomer Conversation context: {context}\nLatest Customer Query: {query}\nRetrieved Company Documentation: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in {company_name}'s internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for {company_name}'s products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
 
     writer = get_stream_writer()
 
@@ -983,7 +986,8 @@ def solution_curator(state: State) -> dict:
         )
 
     # 3. Retrieve and validate evidence
-    evidence_sheet = retrieve_evidence_sheet(search_query)
+    company_id = state.get("company_id", "crackers")
+    evidence_sheet = retrieve_evidence_sheet(search_query, company_id=company_id)
 
     # 4. Handle the case where no eligible evidence exists
     if not evidence_sheet.eligible_evidence:
@@ -1393,7 +1397,10 @@ Return ONLY valid JSON with exactly these two fields:
     subject = result["subject"]
     body = result["body"]
 
-    BILLING_SUPPORT_EMAIL = os.getenv("BILLING_SUPPORT_EMAIL")
+    company_info = state.get("company_info") or {}
+    company_name = company_info.get("name", "our")
+    company_email = company_info.get("support_email")
+    BILLING_SUPPORT_EMAIL = company_email or os.getenv("BILLING_SUPPORT_EMAIL")
 
     if not BILLING_SUPPORT_EMAIL:
         raise ValueError("BILLING_SUPPORT_EMAIL is not configured.")
@@ -1411,7 +1418,7 @@ Return ONLY valid JSON with exactly these two fields:
         "messages": [
             AIMessage(
                 content=(
-                    "Your issue has been escalated to our Billing "
+                    f"Your issue has been escalated to {company_name}'s Billing "
                     "Support Team. Please check your email for confirmation."
                 )
             )
@@ -1562,7 +1569,10 @@ def technical_support_handler(state: State) -> dict:
     subject = result["subject"]
     body = result["body"]
 
-    TECHNICAL_SUPPORT_EMAIL = os.getenv("TECHNICAL_SUPPORT_EMAIL")
+    company_info = state.get("company_info") or {}
+    company_name = company_info.get("name", "our")
+    company_email = company_info.get("support_email")
+    TECHNICAL_SUPPORT_EMAIL = company_email or os.getenv("TECHNICAL_SUPPORT_EMAIL")
 
     if not TECHNICAL_SUPPORT_EMAIL:
         raise ValueError("TECHNICAL_SUPPORT_EMAIL is not configured.")
@@ -1581,7 +1591,7 @@ def technical_support_handler(state: State) -> dict:
         "messages": [
             AIMessage(
                 content=(
-                    "Your issue has been escalated to our Technical "
+                    f"Your issue has been escalated to {company_name}'s Technical "
                     "Support Team. They will reach out to you regarding "
                     "the next steps."
                 )
