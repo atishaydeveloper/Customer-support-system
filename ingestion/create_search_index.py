@@ -59,6 +59,12 @@ fields = [
 
     # Document-level metadata
     SimpleField(
+        name="company_id",
+        type=SearchFieldDataType.String,
+        filterable=True,
+        facetable=True,
+    ),
+    SimpleField(
         name="document_id",
         type=SearchFieldDataType.String,
         filterable=True,

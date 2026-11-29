@@ -1,0 +1,20 @@
+# Roadmap
+- [x] Validate JSON fallback and restored-history IDs without replacing current conversations; matching, mismatching and initial creation paths verified (88 tests passed)
+- [x] Finalize interrupt-only messages without duplicate streamed replies
+- [x] Restrict HTTP 404 fallback to explicit streaming-route unavailability
+- [x] Reject conflicting conversation IDs and verify all three streaming corrections (81 tests passed)
+- [x] Align customer chat with backend completion, error, and image-history behavior
+- [x] Add frontend production Docker setup and setup instructions
+- [x] Verify frontend compatibility with automated tests (36 passed)
+- [ ] Verify Docker image build/start — Docker unavailable here; run locally
+- [x] Prepare incremental customer reply rendering without changing current API behavior
+- [x] Confirm proposed SSE endpoints and document suggested event payloads
+- [x] Connect implemented SSE endpoints with chunk-safe parsing, early ID persistence, repeated interrupt/continuation and safe JSON fallback
+- [x] Verify streaming parser, proxy and chat integration with automated tests (63 tests passed)
+- [x] Server connection to Crackers Support API (per-user bearer token)
+- [x] Customer sign-in against the backend auth project
+- [x] Chat UI wired to real API + restore conversation
+- [ ] End-to-end backend testing — waiting on a backend address reachable from this preview
+- [x] Image attachments (PNG/JPG) in chat UI
+- [x] Backend multipart image support confirmed by user
+- [x] Backend signed image URLs in history found in uploaded source (live verification pending)

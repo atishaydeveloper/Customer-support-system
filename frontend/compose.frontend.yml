@@ -1,0 +1,22 @@
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_CUSTOMER_SUPABASE_URL: ${VITE_CUSTOMER_SUPABASE_URL:?Set the public customer auth project URL}
+        VITE_CUSTOMER_SUPABASE_ANON_KEY: ${VITE_CUSTOMER_SUPABASE_ANON_KEY:?Set the public customer auth key}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      SUPPORT_API_URL: ${SUPPORT_API_URL:?Set the backend URL reachable from the frontend container}
+    restart: unless-stopped
+    init: true
+    networks:
+      - relay
+
+# Your separately managed backend service must join this same network.
+networks:
+  relay:
+    external: true
+    name: ${RELAY_DOCKER_NETWORK:-relay}

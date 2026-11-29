@@ -1,0 +1,132 @@
+import os
+from pathlib import Path
+from contextlib import asynccontextmanager
+
+from dotenv import load_dotenv
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+from langgraph.checkpoint.postgres import PostgresSaver
+
+from customer_support.api.routes.chat import router as chat_router
+from customer_support.api.routes.admin import router as admin_router
+from customer_support.api.services import graph as graph_service
+from customer_support.api.middleware.rate_limit import RateLimitMiddleware
+from customer_support.api.utils.logging import setup_structured_logging
+
+load_dotenv()
+setup_structured_logging(json_format=False)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    database_url = os.getenv("DATABASE_URL")
+
+    if not database_url:
+        raise RuntimeError("DATABASE_URL not configured.")
+
+    pool = ConnectionPool(
+        conninfo=database_url,
+        min_size=1,
+        max_size=10,
+        timeout=10.0,
+        kwargs={
+            "autocommit": True,
+            "prepare_threshold": 0,
+            "row_factory": dict_row,
+        },
+        open=False,
+    )
+
+    try:
+        pool.open(wait=True)
+
+        checkpointer = PostgresSaver(pool)
+
+        checkpointer.setup()
+
+        graph_service.api_graph = graph_service.build_api_graph(checkpointer=checkpointer)
+
+        app.state.db_pool = pool
+
+        print("Supabase PostgreSQL connected.")
+        print("LangGraph PostgreSQL checkpointer initialized.")
+
+        yield
+
+    finally:
+        pool.close()
+        print("PostgreSQL connection pool closed.")
+
+
+app = FastAPI(
+    title="Crackers Customer Support API",
+    description="API for the multi-agent customer support system.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://localhost:8082",
+        "http://127.0.0.1:8082",
+    ],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["*"],
+)
+
+app.add_middleware(RateLimitMiddleware, requests_per_minute=120)
+
+app.include_router(chat_router)
+app.include_router(admin_router)
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "service": "customer-support-api",
+    }
+
+
+# @app.get("/debug/conversations/{conversation_id}")
+# def debug_conversation(conversation_id: str):
+
+#     api_graph = graph_service.api_graph
+
+#     config = {
+#         "configurable": {
+#             "thread_id": conversation_id
+#         }
+#     }
+
+#     state = api_graph.get_state(config)
+
+#     return {
+#         "graph_id": id(api_graph),
+#         "checkpointer_id": id(api_graph.checkpointer),
+#         "has_checkpoint": bool(state.values),
+#         "next_nodes": list(state.next),
+#         "tasks": [
+#             {
+#                 "name": task.name,
+#                 "interrupts": [
+#                     item.value for item in task.interrupts
+#                 ],
+#             }
+#             for task in state.tasks
+#         ],
+#     }

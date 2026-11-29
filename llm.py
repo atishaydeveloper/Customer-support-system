@@ -50,6 +50,46 @@ def invoke_llm(prompt, image_path=None):
 
     return response.output_text
 
+def invoke_llm_streaming(prompt, stream_callback, image_path=None):
+
+    content = [
+        {
+            "type": "input_text",
+            "text": prompt
+        }
+    ]
+
+    if image_path:
+        content.append({
+            "type": "input_image",
+            "image_url": image_path,
+            "detail": "high"
+        })
+
+    stream = openai_client.responses.create(
+        model="gpt-5-mini-1",
+        instructions="You are a helpful assistant for customer support. You work for a company named Crackers which is an e-commerce comapny that sells fire-crackers. You have the access of company's internal customer support doc for grounded data. You need to provide grounded and accurate responses to the customer queries. You should not hallucinate or make up any information. If you don't know the answer, you should escalate the query to techincal support team for human intervention. You should be polite and professional. If the user query looks irrelevant or spammy, you shoould politely inform the user to that your role here is to provide support for the company's products and services and you cannot assist with unrelated matters. You should not provide any personal opinions or advice. You should not provide any legal, medical, or financial advice. You should not provide any information that is not related to the company's products and services. You should not provide any information that is not grounded in the company's internal customer support doc. You should not provide any information that is not accurate or reliable. You should not provide any information that is not relevant to the user's query. You should not provide any information that is not helpful or useful to the user.",
+        input=[
+            {
+                "role": "user",
+                "content": content
+            }
+        ],
+        stream=True
+    )
+
+    response_text = []
+
+    for event in stream:
+        if event.type == "response.output_text.delta":
+            delta = event.delta
+
+            response_text.append(delta)
+            stream_callback(delta)
+
+    return "".join(response_text)
+
+
 def invoke_reasoner(prompt, image_path=None):
     content = [
             {
@@ -77,17 +117,19 @@ def invoke_reasoner(prompt, image_path=None):
 
     return response.output_text
 
-def invoke_structured_llm(prompt, output_model):
+def invoke_structured_llm(prompt, output_model, instructions=None):
 
-    response = openai_client.responses.parse(
-        model="gpt-5-mini-1",
-
-        instructions=(
+    if instructions is None:
+        instructions = (
             "You are an evidence assessment component "
             "for Crackers customer support. "
             "Follow the provided assessment instructions strictly. "
             "Return only the structured output matching the supplied schema."
-        ),
+        )
+
+    response = openai_client.responses.parse(
+        model="gpt-5-mini-1",
+        instructions=instructions,
 
         input=[
             {
@@ -185,11 +227,17 @@ def image_analyser(encoded_image):
     return response
 
 
+azure_openai_base_url = (
+    os.getenv("AZURE_OPENAI_BASE_URL")
+    or (f"{os.getenv('AZURE_OPENAI_ENDPOINT', '').rstrip('/')}/openai/v1/" if os.getenv("AZURE_OPENAI_ENDPOINT") else None)
+    or "https://your-resource.services.ai.azure.com/openai/v1/"
+)
+
 solution_model = ChatOpenAI(
-    model="gpt-5-mini-1",
-    base_url="https://exploration-170926-resource.services.ai.azure.com/openai/v1/",
+    model=os.getenv("LLM_MODEL", "gpt-5-mini-1"),
+    base_url=azure_openai_base_url,
     api_key=token_provider,
-    use_responses_api=True
+    use_responses_api=True,
 )
 
 if __name__ == "__main__":

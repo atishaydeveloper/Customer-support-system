@@ -378,6 +378,7 @@ def retrieve_evidence(
     search_client,
     embedding_client,
     top_k: int = 5,
+    company_id: str | None = None,
 ) -> EvidenceSheet:
 
     query_embedding = embed_query(
@@ -390,6 +391,7 @@ def retrieve_evidence(
         query=query,
         query_embedding=query_embedding,
         top_k=top_k,
+        company_id=company_id,
     )
 
     return build_evidence_sheet(
@@ -399,7 +401,7 @@ def retrieve_evidence(
     )
 
 
-def main(query: str) -> EvidenceSheet:
+def main(query: str, company_id: str | None = None) -> EvidenceSheet:
 
     search_client = create_search_client()
     embedding_client = create_embedding_client()
@@ -409,6 +411,7 @@ def main(query: str) -> EvidenceSheet:
         search_client=search_client,
         embedding_client=embedding_client,
         top_k=5,
+        company_id=company_id,
     )
 
     evidence_sheet = validate_evidence(evidence_sheet)
