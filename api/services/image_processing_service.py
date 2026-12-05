@@ -19,6 +19,9 @@ def process_uploaded_image(
     content_type: str,
     user_id: str,
     conversation_id: str,
+    *,
+    company_name: str | None = None,
+    custom_prompt: str | None = None,
 ) -> dict:
     """
     Validate, analyze, and upload a customer screenshot.
@@ -53,8 +56,15 @@ def process_uploaded_image(
         if temp_path and temp_path.exists():
             temp_path.unlink()
 
-    # Reuse the existing vision analysis function.
-    analysed_image = image_analyser(encoded_image)
+    # Reuse the existing vision analysis function with optional tenant context.
+    if custom_prompt or company_name:
+        analysed_image = image_analyser(
+            encoded_image,
+            company_name=company_name,
+            custom_prompt=custom_prompt,
+        )
+    else:
+        analysed_image = image_analyser(encoded_image)
 
     # Upload only after successful image analysis.
     storage_path = upload_image(

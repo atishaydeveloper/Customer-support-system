@@ -1,5 +1,6 @@
 import os
 import json
+import textwrap
 from dotenv import load_dotenv
 from typing import Annotated, List, Dict, Any, TypedDict
 import re
@@ -77,6 +78,82 @@ class State(TypedDict):
     # Customer interaction
     customer_effort: str
 
+    # Multi-tenant company context & dynamic prompt overrides
+    company_id: str
+    company_info: dict | None
+    company_prompts: dict[str, str]
+
+
+def _get_company_context(state: State) -> tuple[str, dict, str, dict[str, str]]:
+    """
+    Extract tenant company metadata and rendered prompt overrides from State.
+    """
+    company_id = state.get("company_id") or "crackers"
+    company_info = state.get("company_info") or {}
+    if not isinstance(company_info, dict):
+        company_info = {}
+    company_name = (
+        company_info.get("name")
+        or ("Crackers" if company_id == "crackers" else company_id.title())
+    )
+    company_prompts = state.get("company_prompts") or {}
+    if not isinstance(company_prompts, dict):
+        company_prompts = {}
+    return company_id, company_info, company_name, company_prompts
+
+
+def _with_company_guidance(base_prompt: str, custom_prompt: str | None) -> str:
+    """
+    Prepend company-specific guidelines configured in Admin Console while
+    preserving downstream structured schemas and workflow invariants.
+    """
+    if isinstance(custom_prompt, str) and custom_prompt.strip():
+        return (
+            "### Company-Specific Guidelines & Persona\n"
+            f"{custom_prompt.strip()}\n\n"
+            "### Core Workflow Rules\n"
+            f"{base_prompt}"
+        )
+    return base_prompt
+
+
+def _parse_llm_json(raw_response: Any) -> dict:
+    """
+    Parse a JSON object returned by an LLM, tolerating markdown code fences
+    (```json ... ```) or minor surrounding commentary.
+    """
+    if hasattr(raw_response, "content"):
+        raw_response = raw_response.content
+    if isinstance(raw_response, dict):
+        return raw_response
+    if not isinstance(raw_response, str) or not raw_response.strip():
+        raise ValueError("LLM returned an empty JSON response.")
+
+    text = raw_response.strip()
+    fence_match = re.match(
+        r"^```(?:json)?\s*(.*?)\s*```$",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if fence_match:
+        text = fence_match.group(1).strip()
+
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            raise ValueError(f"LLM response did not contain a valid JSON object: {text[:200]}")
+        try:
+            parsed = json.loads(text[start : end + 1])
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Failed to parse LLM JSON output: {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM JSON output must be a JSON object.")
+    return parsed
+
 def get_customer_info(state: State) -> dict:
     if state.get("name") and state.get("email"):
         return {}
@@ -144,23 +221,12 @@ def get_customer_input(state: State) -> dict:
 
     return updates
 
-def intent_classifier(state: State) -> dict:
-
-    customer_input = state.get("customer_input", {})
-
-    messages = state.get("messages") or []
-    query = (
-        customer_input.get("combined_text")
-        or (messages[-1].content if messages else "")
-    )
-
-    if not query or not query.strip():
-        raise ValueError(
-            "Customer input is empty. Cannot classify intent."
-        )
-
-    prompt = f"""
-        Classify the customer's query into exactly one of these categories:
+def build_intent_classifier_base_prompt(
+    company_name: str = "our company",
+    query: str = "<customer_query>",
+) -> str:
+    return textwrap.dedent(f"""
+        Classify the customer's query for {company_name} into exactly one of these categories:
 
         1. Billing
         2. Technical Support
@@ -214,11 +280,30 @@ def intent_classifier(state: State) -> dict:
             "intent": "General Inquiry",
             "reasoning": "The customer is asking for information about accepted payment methods."
         }}
-    """
+    """).strip()
 
-    response = invoke_llm(prompt)
 
-    result = json.loads(response)
+def intent_classifier(state: State) -> dict:
+
+    _, _, company_name, company_prompts = _get_company_context(state)
+    customer_input = state.get("customer_input", {})
+
+    messages = state.get("messages") or []
+    query = (
+        customer_input.get("combined_text")
+        or (messages[-1].content if messages else "")
+    )
+
+    if not query or not query.strip():
+        raise ValueError(
+            "Customer input is empty. Cannot classify intent."
+        )
+
+    base_prompt = build_intent_classifier_base_prompt(company_name=company_name, query=query)
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("intent"))
+    response = invoke_llm(prompt, company_name=company_name)
+
+    result = _parse_llm_json(response)
 
     valid_intents = {
         "Billing",
@@ -247,10 +332,11 @@ def intent_classifier(state: State) -> dict:
 
 def unsupported_intent_handler(state: State) -> dict:
 
+    _, _, company_name, _ = _get_company_context(state)
     message = (
         "I'm sorry, but I couldn't determine the category of your request. "
         "I can assist with billing issues, technical support, and general "
-        "questions about Crackers. Could you please rephrase your query?"
+        f"questions about {company_name}. Could you please rephrase your query?"
     )
 
     return {
@@ -298,13 +384,16 @@ def general_inquiry_handler(state: State) -> dict:
     )
 
     context = state.get("context", [])
-    company_id = state.get("company_id", "crackers")
-    company_info = state.get("company_info") or {}
-    company_name = company_info.get("name", "our company")
+    company_id, company_info, company_name, company_prompts = _get_company_context(state)
 
-    retrieve_context = search_docs(query, company_id=company_id)
+    retrieve_context = search_docs(
+        query,
+        company_id=company_id,
+        index_name=company_info.get("index"),
+    )
 
-    prompt = f"Customer Name: {state['name']}\nCustomer Conversation context: {context}\nLatest Customer Query: {query}\nRetrieved Company Documentation: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in {company_name}'s internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for {company_name}'s products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
+    base_prompt = f"Customer Name: {state['name']}\nCustomer Conversation context: {context}\nLatest Customer Query: {query}\nRetrieved Company Documentation: {retrieve_context}\n\nPlease provide a response to the customer's general inquiry. Use the context provided to ensure the response is accurate and grounded in {company_name}'s internal customer support documentation. The response should be polite, professional, and helpful. If the query is irrelevant or spammy, politely inform the user that your role is to provide support for {company_name}'s products and services and you cannot assist with unrelated matters. Use the retrieved context when its relevant to the user's query. If the context is not relevant, do not use it in your response."
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("builder"))
 
     writer = get_stream_writer()
 
@@ -313,7 +402,8 @@ def general_inquiry_handler(state: State) -> dict:
         stream_callback=lambda delta: writer({
             "type": "token",
             "content": delta
-        })
+        }),
+        company_name=company_name,
     )
 
     print(f"Assistant: {response}")
@@ -331,7 +421,8 @@ def general_inquiry_handler(state: State) -> dict:
 def reasoner(state: State) -> dict:
     print("reasoning...")
 
-    prompt = load_prompt(
+    _, _, company_name, company_prompts = _get_company_context(state)
+    base_prompt = load_prompt(
         "reasoner_prompt",
         name=state["name"],
         intent=state["intent"],
@@ -341,14 +432,11 @@ def reasoner(state: State) -> dict:
         asked_questions=state.get("asked_questions", []),
         customer_effort=state.get("customer_effort", "moderate")
     )
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("reasoner"))
 
-    response = invoke_reasoner(prompt)
+    response = invoke_reasoner(prompt, company_name=company_name)
 
-    # Handle either a string or an AIMessage response
-    if hasattr(response, "content"):
-        response = response.content
-
-    result = json.loads(response)
+    result = _parse_llm_json(response)
 
     severity = result["severity"]
     gaps = result["gaps"]
@@ -416,7 +504,8 @@ def reasoner(state: State) -> dict:
 
 def followup(state: State) -> dict:
 
-    prompt = load_prompt(
+    _, _, company_name, company_prompts = _get_company_context(state)
+    base_prompt = load_prompt(
         "followup_prompt",
         context=state.get("context", []),
         severity=state["severity"],
@@ -429,13 +518,11 @@ def followup(state: State) -> dict:
         resolution_status=state["resolution_status"],
         escalation=state["escalation"]
     )
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("followup"))
 
-    response = invoke_llm(prompt)
+    response = invoke_llm(prompt, company_name=company_name)
 
-    if hasattr(response, "content"):
-        response = response.content
-
-    result = json.loads(response)
+    result = _parse_llm_json(response)
 
     if not isinstance(result, dict):
         raise ValueError("Follow-up response must be a JSON object.")
@@ -546,93 +633,12 @@ def serialize_evidence_sheet(evidence_sheet) -> str:
         )
     )
 
-def build_solution_curator_prompt(
-    state: State,
-    evidence_sheet
+def build_solution_curator_base_prompt(
+    company_name: str = "our company",
+    input_json: str = "<curator_input_json>",
 ) -> str:
-
-    # 1. Serialize conversation history
-    messages = serialize_messages(
-        state.get("messages", [])
-    )
-
-    # 2. Extract the original customer query
-
-    original_customer_input = state.get(
-        "original_customer_input", {}
-    )
-
-    customer_query = (
-        original_customer_input.get("combined_text", "").strip()
-    )
-
-    # Backward compatibility for existing states
-    if not customer_query:
-        customer_query = next(
-            (
-                message["content"].strip()
-                for message in messages
-                if (
-                    message["role"] == "user"
-                    and isinstance(message.get("content"), str)
-                    and message["content"].strip()
-                )
-            ),
-            None
-        )
-
-    if not customer_query:
-        raise ValueError(
-            "Original customer input not found in conversation."
-        )
-
-    # 3. Prepare structured Reasoner assessment
-    reasoner_assessment = {
-        "identified_gaps": state.get("gaps", []),
-        "collected_information": state.get(
-            "collected_information", {}
-        ),
-        "unavailable_information": state.get(
-            "unavailable_information", []
-        ),
-        "resolution_status": state.get("resolution_status")
-    }
-
-    # 4. Prepare Follow-up Agent decision
-    followup_decision = {
-        "action": state.get("action")
-    }
-
-    # 5. Serialize Evidence Sheet
-    evidence_data = json.loads(
-        serialize_evidence_sheet(evidence_sheet)
-    )
-
-    # 6. Include only eligible evidence
-    eligible_ids = {
-        chunk.chunk_id
-        for chunk in evidence_sheet.eligible_evidence
-    }
-
-    evidence_data["evidence"] = [
-        chunk
-        for chunk in evidence_data["evidence"]
-        if chunk["chunk_id"] in eligible_ids
-    ]
-
-    # 7. Prepare Curator input
-    curator_input = {
-        "customer_query": customer_query,
-        "conversation_history": messages,
-        "reasoner_assessment": reasoner_assessment,
-        "followup_decision": followup_decision,
-        "retrieval_query": state.get("search_query"),
-        "evidence_sheet": evidence_data
-    }
-
-    # 8. Construct Curator prompt
-    prompt = f"""
-        You are the Solution Curator in Crackers' multi-agent
+    return textwrap.dedent(f"""
+        You are the Solution Curator in {company_name}'s multi-agent
         customer support system.
 
         Your responsibility is to assess retrieved evidence and
@@ -742,7 +748,7 @@ def build_solution_curator_prompt(
         - Missing evidence does not establish that an action
           is unauthorized in every circumstance.
         - General technical knowledge does not establish
-          Crackers' authority to perform an action.
+          {company_name}'s authority to perform an action.
         - Do not classify an explicitly documented procedure
           as unsupported.
         - Do not invent restrictions or company policies.
@@ -785,19 +791,22 @@ def build_solution_curator_prompt(
 
         INPUT DATA:
 
-        {json.dumps(curator_input, indent=2, ensure_ascii=False)}
-    """
+        {input_json}
+    """).strip()
 
-    return prompt
 
-def build_retrieval_query_prompt(state: State) -> str:
+def build_solution_curator_prompt(
+    state: State,
+    evidence_sheet
+) -> str:
 
     # 1. Serialize conversation history
     messages = serialize_messages(
         state.get("messages", [])
     )
 
-    # 2. Extract the original customer input
+    # 2. Extract the original customer query
+
     original_customer_input = state.get(
         "original_customer_input", {}
     )
@@ -826,24 +835,66 @@ def build_retrieval_query_prompt(state: State) -> str:
             "Original customer input not found in conversation."
         )
 
-    # 3. Collect relevant structured context
-    diagnostic_context = {
-        "intent": state.get("intent"),
+    # 3. Prepare structured Reasoner assessment
+    reasoner_assessment = {
+        "identified_gaps": state.get("gaps", []),
         "collected_information": state.get(
             "collected_information", {}
         ),
+        "unavailable_information": state.get(
+            "unavailable_information", []
+        ),
+        "resolution_status": state.get("resolution_status")
     }
 
-    # 4. Prepare generator input
-    generator_input = {
+    # 4. Prepare Follow-up Agent decision
+    followup_decision = {
+        "action": state.get("action")
+    }
+
+    # 5. Serialize Evidence Sheet
+    evidence_data = json.loads(
+        serialize_evidence_sheet(evidence_sheet)
+    )
+
+    # 6. Include only eligible evidence
+    eligible_ids = {
+        chunk.chunk_id
+        for chunk in evidence_sheet.eligible_evidence
+    }
+
+    evidence_data["evidence"] = [
+        chunk
+        for chunk in evidence_data["evidence"]
+        if chunk["chunk_id"] in eligible_ids
+    ]
+
+    # 7. Prepare Curator input
+    curator_input = {
         "customer_query": customer_query,
         "conversation_history": messages,
-        "diagnostic_context": diagnostic_context,
+        "reasoner_assessment": reasoner_assessment,
+        "followup_decision": followup_decision,
+        "retrieval_query": state.get("search_query"),
+        "evidence_sheet": evidence_data
     }
 
-    # 5. Construct prompt
-    prompt = f"""
-        You are the Retrieval Query Generator in Crackers'
+    _, _, company_name, company_prompts = _get_company_context(state)
+
+    # 8. Construct Curator prompt
+    base_prompt = build_solution_curator_base_prompt(
+        company_name=company_name,
+        input_json=json.dumps(curator_input, indent=2, ensure_ascii=False),
+    )
+
+    return _with_company_guidance(base_prompt, company_prompts.get("curator"))
+
+def build_retrieval_query_base_prompt(
+    company_name: str = "our company",
+    input_json: str = "<generator_input_json>",
+) -> str:
+    return textwrap.dedent(f"""
+        You are the Retrieval Query Generator in {company_name}'s
         multi-agent customer support system.
 
         Your responsibility is to transform the customer's
@@ -852,7 +903,7 @@ def build_retrieval_query_prompt(state: State) -> str:
 
         INPUT:
 
-        {json.dumps(generator_input, indent=2, ensure_ascii=False)}
+        {input_json}
 
         INSTRUCTIONS:
 
@@ -915,9 +966,69 @@ def build_retrieval_query_prompt(state: State) -> str:
           supplied schema.
 
         Generate one focused retrieval query.
-    """
+    """).strip()
 
-    return prompt
+
+def build_retrieval_query_prompt(state: State) -> str:
+
+    # 1. Serialize conversation history
+    messages = serialize_messages(
+        state.get("messages", [])
+    )
+
+    # 2. Extract the original customer input
+    original_customer_input = state.get(
+        "original_customer_input", {}
+    )
+
+    customer_query = (
+        original_customer_input.get("combined_text", "").strip()
+    )
+
+    # Backward compatibility for existing states
+    if not customer_query:
+        customer_query = next(
+            (
+                message["content"].strip()
+                for message in messages
+                if (
+                    message["role"] == "user"
+                    and isinstance(message.get("content"), str)
+                    and message["content"].strip()
+                )
+            ),
+            None
+        )
+
+    if not customer_query:
+        raise ValueError(
+            "Original customer input not found in conversation."
+        )
+
+    # 3. Collect relevant structured context
+    diagnostic_context = {
+        "intent": state.get("intent"),
+        "collected_information": state.get(
+            "collected_information", {}
+        ),
+    }
+
+    # 4. Prepare generator input
+    generator_input = {
+        "customer_query": customer_query,
+        "conversation_history": messages,
+        "diagnostic_context": diagnostic_context,
+    }
+
+    _, _, company_name, company_prompts = _get_company_context(state)
+
+    # 5. Construct prompt
+    base_prompt = build_retrieval_query_base_prompt(
+        company_name=company_name,
+        input_json=json.dumps(generator_input, indent=2, ensure_ascii=False),
+    )
+
+    return _with_company_guidance(base_prompt, company_prompts.get("query"))
 
 def retrieval_query_generator(state: State) -> dict:
 
@@ -930,13 +1041,16 @@ def retrieval_query_generator(state: State) -> dict:
             "the Follow-up Agent action is 'proceed'."
         )
 
+    _, _, company_name, _ = _get_company_context(state)
+
     # 2. Build the prompt
     prompt = build_retrieval_query_prompt(state)
 
     # 3. Generate structured output
     result = invoke_structured_llm(
         prompt=prompt,
-        output_model=RetrievalQueryOutput
+        output_model=RetrievalQueryOutput,
+        company_name=company_name,
     )
 
     # 4. Extract and validate the search query
@@ -986,8 +1100,12 @@ def solution_curator(state: State) -> dict:
         )
 
     # 3. Retrieve and validate evidence
-    company_id = state.get("company_id", "crackers")
-    evidence_sheet = retrieve_evidence_sheet(search_query, company_id=company_id)
+    company_id, company_info, company_name, _ = _get_company_context(state)
+    evidence_sheet = retrieve_evidence_sheet(
+        search_query,
+        company_id=company_id,
+        index_name=company_info.get("index"),
+    )
 
     # 4. Handle the case where no eligible evidence exists
     if not evidence_sheet.eligible_evidence:
@@ -1008,7 +1126,8 @@ def solution_curator(state: State) -> dict:
     # 6. Invoke LLM with structured output
     assessment = invoke_structured_llm(
         prompt=prompt,
-        output_model=SolutionCuratorOutput
+        output_model=SolutionCuratorOutput,
+        company_name=company_name,
     )
 
     # 7. Apply the assessment to retrieved evidence
@@ -1106,8 +1225,10 @@ def solution_builder(state: State) -> dict:
     print("=" * 70 + "\n")
 
     # 6. Build the Solution Builder prompt
-    prompt = load_prompt(
+    _, _, company_name, company_prompts = _get_company_context(state)
+    base_prompt = load_prompt(
         "solution_builder_prompt",
+        company_name=company_name,
         query=query,
         conversation_history=json.dumps(
             conversation,
@@ -1120,6 +1241,7 @@ def solution_builder(state: State) -> dict:
             ensure_ascii=False
         )
     )
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("builder"))
 
     # 7. Stream the LLM response
     writer = get_stream_writer()
@@ -1129,7 +1251,8 @@ def solution_builder(state: State) -> dict:
         stream_callback=lambda delta: writer({
             "type": "token",
             "content": delta
-        })
+        }),
+        company_name=company_name,
     )
 
     if not isinstance(response, str) or not response.strip():
@@ -1269,136 +1392,146 @@ def build_escalation_context(state: State) -> dict:
         }
     }
 
+def build_billing_handler_base_prompt(
+    company_name: str = "our company",
+    context_json: str = "<escalation_context_json>",
+) -> str:
+    return textwrap.dedent(f"""
+        You are generating an internal billing escalation email
+        for {company_name}'s Billing Support Team.
+
+        Your audience consists of billing support specialists who need
+        to understand the customer's issue and determine the appropriate
+        financial investigation or intervention.
+
+        Generate a concise, structured, actionable escalation email.
+
+        ## CUSTOMER AND ISSUE CONTEXT
+
+        {context_json}
+
+        ## EMAIL STRUCTURE
+
+        ### 1. Issue Summary
+
+        Include:
+        - Customer name and email.
+        - Brief description of the billing or payment issue.
+        - Relevant transaction date and time, if available.
+        - Order ID or transaction reference, if available.
+        - Severity and resolution status, if available.
+
+        ### 2. Actions Already Performed
+
+        Include relevant actions confirmed by the conversation.
+
+        Examples:
+        - Customer attempted payment.
+        - Payment was deducted but order confirmation was not received.
+        - Customer checked their payment status.
+        - Customer reported duplicate transactions.
+        - Customer contacted their bank.
+
+        IMPORTANT:
+        - Distinguish confirmed actions from recommended but unconfirmed actions.
+        - Include outcomes where known.
+        - Do not invent transaction verification or reconciliation results.
+
+        ### 3. Outstanding Information
+
+        List relevant information that is unavailable or unconfirmed.
+
+        Examples:
+        - Transaction reference or UTR.
+        - Order ID.
+        - Payment timestamp.
+        - Payment method.
+        - Transaction status.
+        - Bank confirmation or payment receipt.
+
+        Only include information relevant to the reported issue.
+
+        Never request passwords, OTPs, CVVs, PINs, or complete card details.
+
+        ### 4. Reason for Escalation
+
+        Explain why the billing issue requires human investigation.
+
+        Examples:
+        - Payment deducted without order confirmation.
+        - Duplicate payment reported.
+        - Refund not received within the documented timeline.
+        - Transaction status cannot be established from the available information.
+
+        Do not present unverified financial findings as confirmed facts.
+
+        ### 5. Requested Billing Investigation
+
+        Provide specific, actionable requests relevant to the issue.
+
+        Examples:
+        - Verify the transaction status in the payment system.
+        - Reconcile the payment against the order record.
+        - Investigate duplicate payment entries.
+        - Verify refund initiation and transaction reference.
+        - Identify any payment gateway failures.
+
+        Only request investigations justified by the available information.
+
+        Do not assume that a refund, reversal, or adjustment is authorized.
+
+        ### 6. Customer Communication
+
+        Briefly state whether the customer has been informed about
+        the escalation and what they have been told.
+
+        Do not claim that notification has occurred unless
+        the conversation establishes it.
+
+        ## GENERAL RULES
+
+        1. Keep the email concise and easy to scan.
+        2. Avoid repeating information across sections.
+        3. Prioritize confirmed facts over assumptions.
+        4. Distinguish missing information from confirmed findings.
+        5. Never invent transaction details or financial outcomes.
+        6. Do not expose sensitive payment or authentication information.
+        7. Address the internal audience as "Billing Support Team".
+        8. Do not generate a customer-facing troubleshooting response.
+        9. Do not promise refund or resolution timelines without evidence.
+        10. Maintain a professional and direct tone.
+
+        ## OUTPUT FORMAT
+
+        Return ONLY valid JSON with exactly these two fields:
+
+        {{
+            "subject": "Billing Support Required | [Issue] | [Customer Name]",
+            "body": "Complete formatted internal escalation email"
+        }}
+    """).strip()
+
+
 def billing_handler(state: State) -> dict:
 
     print("Handling billing query...")
 
+    _, company_info, company_name, company_prompts = _get_company_context(state)
     escalation_context = build_escalation_context(state)
 
-    prompt = f"""
-You are generating an internal billing escalation email
-for Crackers' Billing Support Team.
+    base_prompt = build_billing_handler_base_prompt(
+        company_name=company_name,
+        context_json=json.dumps(escalation_context, indent=2, ensure_ascii=False),
+    )
 
-Your audience consists of billing support specialists who need
-to understand the customer's issue and determine the appropriate
-financial investigation or intervention.
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("handlers"))
+    response = invoke_llm(prompt, company_name=company_name)
 
-Generate a concise, structured, actionable escalation email.
-
-## CUSTOMER AND ISSUE CONTEXT
-
-{json.dumps(escalation_context, indent=2, ensure_ascii=False)}
-
-## EMAIL STRUCTURE
-
-### 1. Issue Summary
-
-Include:
-- Customer name and email.
-- Brief description of the billing or payment issue.
-- Relevant transaction date and time, if available.
-- Order ID or transaction reference, if available.
-- Severity and resolution status, if available.
-
-### 2. Actions Already Performed
-
-Include relevant actions confirmed by the conversation.
-
-Examples:
-- Customer attempted payment.
-- Payment was deducted but order confirmation was not received.
-- Customer checked their payment status.
-- Customer reported duplicate transactions.
-- Customer contacted their bank.
-
-IMPORTANT:
-- Distinguish confirmed actions from recommended but unconfirmed actions.
-- Include outcomes where known.
-- Do not invent transaction verification or reconciliation results.
-
-### 3. Outstanding Information
-
-List relevant information that is unavailable or unconfirmed.
-
-Examples:
-- Transaction reference or UTR.
-- Order ID.
-- Payment timestamp.
-- Payment method.
-- Transaction status.
-- Bank confirmation or payment receipt.
-
-Only include information relevant to the reported issue.
-
-Never request passwords, OTPs, CVVs, PINs, or complete card details.
-
-### 4. Reason for Escalation
-
-Explain why the billing issue requires human investigation.
-
-Examples:
-- Payment deducted without order confirmation.
-- Duplicate payment reported.
-- Refund not received within the documented timeline.
-- Transaction status cannot be established from the available information.
-
-Do not present unverified financial findings as confirmed facts.
-
-### 5. Requested Billing Investigation
-
-Provide specific, actionable requests relevant to the issue.
-
-Examples:
-- Verify the transaction status in the payment system.
-- Reconcile the payment against the order record.
-- Investigate duplicate payment entries.
-- Verify refund initiation and transaction reference.
-- Identify any payment gateway failures.
-
-Only request investigations justified by the available information.
-
-Do not assume that a refund, reversal, or adjustment is authorized.
-
-### 6. Customer Communication
-
-Briefly state whether the customer has been informed about
-the escalation and what they have been told.
-
-Do not claim that notification has occurred unless
-the conversation establishes it.
-
-## GENERAL RULES
-
-1. Keep the email concise and easy to scan.
-2. Avoid repeating information across sections.
-3. Prioritize confirmed facts over assumptions.
-4. Distinguish missing information from confirmed findings.
-5. Never invent transaction details or financial outcomes.
-6. Do not expose sensitive payment or authentication information.
-7. Address the internal audience as "Billing Support Team".
-8. Do not generate a customer-facing troubleshooting response.
-9. Do not promise refund or resolution timelines without evidence.
-10. Maintain a professional and direct tone.
-
-## OUTPUT FORMAT
-
-Return ONLY valid JSON with exactly these two fields:
-
-{{
-    "subject": "Billing Support Required | [Issue] | [Customer Name]",
-    "body": "Complete formatted internal escalation email"
-}}
-"""
-
-    response = invoke_llm(prompt)
-
-    result = json.loads(response)
+    result = _parse_llm_json(response)
 
     subject = result["subject"]
     body = result["body"]
 
-    company_info = state.get("company_info") or {}
-    company_name = company_info.get("name", "our")
     company_email = company_info.get("support_email")
     BILLING_SUPPORT_EMAIL = company_email or os.getenv("BILLING_SUPPORT_EMAIL")
 
@@ -1408,7 +1541,8 @@ Return ONLY valid JSON with exactly these two fields:
     send_email(
         to_email=BILLING_SUPPORT_EMAIL,
         subject=subject,
-        body=body
+        body=body,
+        company_name=company_name,
     )
 
     print("Billing escalation email sent successfully.")
@@ -1432,15 +1566,13 @@ Return ONLY valid JSON with exactly these two fields:
         ]
     }
 
-def technical_support_handler(state: State) -> dict:
-
-    print("Handling technical support query...")
-
-    escalation_context = build_escalation_context(state)
-
-    prompt = f"""
+def build_technical_support_handler_base_prompt(
+    company_name: str = "our company",
+    context_json: str = "<escalation_context_json>",
+) -> str:
+    return textwrap.dedent(f"""
         You are generating an internal technical support escalation email
-        for Crackers' Technical Support Team.
+        for {company_name}'s Technical Support Team.
 
         Your audience consists of technical support engineers who need
         to understand the customer's issue and determine what investigation
@@ -1450,7 +1582,7 @@ def technical_support_handler(state: State) -> dict:
 
         ## CUSTOMER AND ISSUE CONTEXT
 
-        {json.dumps(escalation_context, indent=2, ensure_ascii=False)}
+        {context_json}
 
         ## EMAIL STRUCTURE
 
@@ -1560,17 +1692,29 @@ def technical_support_handler(state: State) -> dict:
             "subject": "Technical Support Required | [Issue] | [Customer Name]",
             "body": "Complete formatted internal escalation email"
         }}
-    """
+    """).strip()
 
-    response = invoke_llm(prompt)
 
-    result = json.loads(response)
+def technical_support_handler(state: State) -> dict:
+
+    print("Handling technical support query...")
+
+    _, company_info, company_name, company_prompts = _get_company_context(state)
+    escalation_context = build_escalation_context(state)
+
+    base_prompt = build_technical_support_handler_base_prompt(
+        company_name=company_name,
+        context_json=json.dumps(escalation_context, indent=2, ensure_ascii=False),
+    )
+
+    prompt = _with_company_guidance(base_prompt, company_prompts.get("handlers"))
+    response = invoke_llm(prompt, company_name=company_name)
+
+    result = _parse_llm_json(response)
 
     subject = result["subject"]
     body = result["body"]
 
-    company_info = state.get("company_info") or {}
-    company_name = company_info.get("name", "our")
     company_email = company_info.get("support_email")
     TECHNICAL_SUPPORT_EMAIL = company_email or os.getenv("TECHNICAL_SUPPORT_EMAIL")
 
@@ -1581,7 +1725,8 @@ def technical_support_handler(state: State) -> dict:
     send_email(
         to_email=TECHNICAL_SUPPORT_EMAIL,
         subject=subject,
-        body=body
+        body=body,
+        company_name=company_name,
     )
 
     print("Technical support escalation email sent successfully.")

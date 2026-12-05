@@ -129,10 +129,11 @@ def _body_to_html(body: str) -> str:
     return "\n".join(output)
 
 
-def _build_html_email(subject: str, body: str) -> str:
+def _build_html_email(subject: str, body: str, company_name: str = "Crackers") -> str:
     content = _body_to_html(body)
 
     title = html.escape(subject)
+    brand_name = html.escape(company_name or "Support")
 
     return f"""
 <!DOCTYPE html>
@@ -172,7 +173,7 @@ def _build_html_email(subject: str, body: str) -> str:
                 font-weight:700;
                 letter-spacing:-0.5px;
             ">
-                Crackers
+                {brand_name}
             </div>
 
             <div style="
@@ -304,7 +305,7 @@ def _build_html_email(subject: str, body: str) -> str:
                 font-weight:700;
                 color:#303744;
             ">
-                Crackers Support
+                {brand_name} Support
             </p>
 
             <p style="
@@ -331,7 +332,7 @@ def _build_html_email(subject: str, body: str) -> str:
 """
 
 
-def send_email(to_email, subject, body):
+def send_email(to_email, subject, body, company_name: str = "Crackers"):
     service = authenticate_gmail()
 
     message = MIMEMultipart("alternative")
@@ -343,7 +344,7 @@ def send_email(to_email, subject, body):
     message.attach(MIMEText(body, "plain", "utf-8"))
 
     # Styled HTML version
-    html_body = _build_html_email(subject, body)
+    html_body = _build_html_email(subject, body, company_name=company_name)
     message.attach(MIMEText(html_body, "html", "utf-8"))
 
     encoded_message = base64.urlsafe_b64encode(

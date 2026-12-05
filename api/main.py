@@ -11,8 +11,14 @@ from psycopg_pool import ConnectionPool
 from langgraph.checkpoint.postgres import PostgresSaver
 
 from customer_support.api.routes.chat import router as chat_router
-from customer_support.api.routes.admin import router as admin_router
+from customer_support.api.routes.admin import (
+    admin_auth_router,
+    router as admin_router,
+    public_companies_router,
+)
 from customer_support.api.services import graph as graph_service
+from customer_support.api.services.admin_auth_service import ensure_admin_schema
+from customer_support.api.services.schema_service import ensure_runtime_schema
 from customer_support.api.middleware.rate_limit import RateLimitMiddleware
 from customer_support.api.utils.logging import setup_structured_logging
 
@@ -41,12 +47,37 @@ async def lifespan(app: FastAPI):
         open=False,
     )
 
+    admin_database_url = os.getenv("ADMIN_DATABASE_URL")
+    admin_pool = None
+
     try:
         pool.open(wait=True)
 
         checkpointer = PostgresSaver(pool)
 
         checkpointer.setup()
+
+        ensure_runtime_schema(pool)
+
+        if admin_database_url:
+            admin_pool = ConnectionPool(
+                conninfo=admin_database_url,
+                min_size=1,
+                max_size=5,
+                timeout=10.0,
+                kwargs={
+                    "autocommit": True,
+                    "prepare_threshold": 0,
+                    "row_factory": dict_row,
+                },
+                open=False,
+            )
+            admin_pool.open(wait=True)
+            app.state.admin_db_pool = admin_pool
+        else:
+            app.state.admin_db_pool = pool
+
+        ensure_admin_schema(app.state.admin_db_pool)
 
         graph_service.api_graph = graph_service.build_api_graph(checkpointer=checkpointer)
 
@@ -58,6 +89,8 @@ async def lifespan(app: FastAPI):
         yield
 
     finally:
+        if admin_pool is not None:
+            admin_pool.close()
         pool.close()
         print("PostgreSQL connection pool closed.")
 
@@ -91,6 +124,8 @@ app.add_middleware(
 app.add_middleware(RateLimitMiddleware, requests_per_minute=120)
 
 app.include_router(chat_router)
+app.include_router(public_companies_router)
+app.include_router(admin_auth_router)
 app.include_router(admin_router)
 
 

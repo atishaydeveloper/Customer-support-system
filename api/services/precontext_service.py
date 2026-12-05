@@ -1,5 +1,8 @@
+import logging
 from customer_support.workflow import generate_precontext
 from psycopg.types.json import Jsonb
+
+logger = logging.getLogger(__name__)
 
 def precontext(
     user_id: str,
@@ -79,3 +82,50 @@ def get_conversation_precontext(
         ).fetchall()
 
     return results
+
+
+def get_customer_history_precontext(
+    pool,
+    user_id: str,
+    company_id: str,
+    exclude_conversation_id: str | None = None,
+    limit: int = 3,
+) -> list[dict]:
+    """
+    Retrieve completed/escalated request summaries across prior conversations
+    belonging to the same authenticated user and company.
+    """
+    if not pool or not hasattr(pool, "connection") or not user_id or not company_id:
+        return []
+
+    query = """
+        SELECT
+            cp.conversation_id,
+            cp.request_id,
+            cp.original_query,
+            cp.intent,
+            cp.summary,
+            cp.created_at,
+            co.status AS conversation_status
+        FROM public.conversation_precontext cp
+        JOIN public.conversation_ownership co
+          ON cp.conversation_id = co.conversation_id
+        WHERE co.user_id = %s
+          AND co.company_id = %s
+    """
+    params: list = [user_id, company_id]
+
+    if exclude_conversation_id:
+        query += " AND cp.conversation_id <> %s"
+        params.append(exclude_conversation_id)
+
+    query += " ORDER BY cp.created_at DESC LIMIT %s"
+    params.append(limit)
+
+    try:
+        with pool.connection() as connection:
+            rows = connection.execute(query, tuple(params)).fetchall() or []
+            return [r for r in rows if isinstance(r, dict)]
+    except Exception as exc:
+        logger.debug("Unable to fetch cross-conversation customer history: %s", exc)
+        return []

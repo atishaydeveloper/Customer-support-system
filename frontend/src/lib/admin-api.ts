@@ -1,4 +1,20 @@
 import type { Company, KbDocument, AgentPrompt, Conversation } from "./mock-data";
+import {
+  clearAdminSession,
+  getAdminToken,
+  setAdminSession,
+  type AdminSession,
+} from "./admin-auth";
+
+export interface AdminAccessInfo {
+  user_id: string;
+  email: string | null;
+  full_name?: string | null;
+  company_id?: string | null;
+  is_admin: boolean;
+  is_superadmin: boolean;
+  allowed_companies: string[];
+}
 
 export interface CompanyMetrics {
   stats: { k: string; v: string; d: string }[];
@@ -30,6 +46,12 @@ export async function apiCall<T>(path: string, init?: RequestInit): Promise<T> {
     "ngrok-skip-browser-warning": "1",
     ...((init?.headers as Record<string, string>) || {}),
   };
+  if (!headers["Authorization"] && !headers["authorization"] && typeof window !== "undefined") {
+    const token = getAdminToken();
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  }
   if (!(init?.body instanceof FormData)) {
     headers["content-type"] = "application/json";
   }
@@ -43,7 +65,14 @@ export async function apiCall<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const errorText = await res.text().catch(() => "");
-    throw new Error(`Admin API error (${res.status}): ${errorText || res.statusText}`);
+    let detail = errorText || res.statusText;
+    try {
+      const parsed = JSON.parse(errorText);
+      if (parsed?.detail) detail = String(parsed.detail);
+    } catch {
+      // Keep raw errorText when response is not JSON
+    }
+    throw new Error(`Admin API error (${res.status}): ${detail}`);
   }
 
   return (await res.json()) as T;
@@ -81,6 +110,7 @@ export function normalizePrompt(p: any): AgentPrompt {
     name: String(p.name || ""),
     role: String(p.role || ""),
     template: String(p.template || ""),
+    ...(p.basePrompt || p.base_prompt ? { basePrompt: String(p.basePrompt ?? p.base_prompt) } : {}),
   };
 }
 
@@ -89,8 +119,90 @@ export function normalizePrompt(p: any): AgentPrompt {
 // ---------------------------------------------------------------------------
 
 export async function fetchCompanies(): Promise<Company[]> {
-  const raw = await apiCall<any[]>("/api/admin/companies");
+  const raw = await apiCall<any[]>("/api/companies");
   return raw.map(normalizeCompany);
+}
+
+async function authPost<T>(path: string, body: Record<string, any>): Promise<T> {
+  const base = getBackendBase();
+  const res = await fetch(`${base}${path}`, {
+    method: "POST",
+    cache: "no-store",
+    signal: AbortSignal.timeout(30_000),
+    headers: {
+      "ngrok-skip-browser-warning": "1",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const errorText = await res.text().catch(() => "");
+    let detail = errorText || res.statusText;
+    try {
+      const parsed = JSON.parse(errorText);
+      if (parsed?.detail) detail = String(parsed.detail);
+    } catch {
+      // Ignore JSON parse error
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+export async function adminLogin(
+  companyId: string,
+  email: string,
+  password: string
+): Promise<AdminSession> {
+  const data = await authPost<AdminSession>("/api/admin/auth/login", {
+    companyId,
+    email,
+    password,
+  });
+  setAdminSession(data);
+  return data;
+}
+
+export async function adminRegister(payload: {
+  companyId: string;
+  email: string;
+  password: string;
+  fullName?: string;
+  companyName?: string;
+  domain?: string;
+  supportEmail?: string;
+  tagline?: string;
+  greeting?: string;
+  inviteCode?: string;
+}): Promise<AdminSession & { company?: Company }> {
+  const data = await authPost<{ token: string; admin: AdminSession["admin"]; company?: any }>(
+    "/api/admin/auth/register",
+    payload
+  );
+  const session: AdminSession = { token: data.token, admin: data.admin };
+  setAdminSession(session);
+  return {
+    ...session,
+    ...(data.company ? { company: normalizeCompany(data.company) } : {}),
+  };
+}
+
+export function adminLogout(): void {
+  clearAdminSession();
+}
+
+export async function createCompanyInvite(companyId: string): Promise<{
+  company_id: string;
+  invite_code: string;
+  expires_at: string;
+}> {
+  return await apiCall(`/api/admin/companies/${encodeURIComponent(companyId)}/invites`, {
+    method: "POST",
+  });
+}
+
+export async function fetchAdminMe(): Promise<AdminAccessInfo> {
+  return await apiCall<AdminAccessInfo>("/api/admin/me");
 }
 
 export async function createCompany(data: {

@@ -41,6 +41,10 @@ class PromptResponse(BaseModel):
     name: str
     role: str
     template: str
+    base_prompt: str | None = Field(default=None, alias="basePrompt")
+
+    class Config:
+        populate_by_name = True
 
 class PromptPatchRequest(BaseModel):
     template: str
@@ -63,3 +67,29 @@ class DocumentResponse(BaseModel):
 
 class ToggleDocumentRequest(BaseModel):
     active: bool
+
+
+class AdminLoginRequest(BaseModel):
+    company_id: str = Field(alias="companyId")
+    email: str
+    password: str
+
+    class Config:
+        populate_by_name = True
+
+
+class AdminRegisterRequest(BaseModel):
+    company_id: str = Field(alias="companyId")
+    email: str
+    password: str
+    full_name: str | None = Field(default=None, alias="fullName")
+    company_name: str | None = Field(default=None, alias="companyName")
+    domain: str | None = None
+    support_email: str | None = Field(default=None, alias="supportEmail")
+    tagline: str | None = None
+    greeting: str | None = None
+    index: str | None = "crackers-customer-support-v2"
+    invite_code: str | None = Field(default=None, alias="inviteCode")
+
+    class Config:
+        populate_by_name = True

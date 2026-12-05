@@ -3,6 +3,8 @@ def register_conversation(
     conversation_id: str,
     user_id: str,
     company_id: str = "crackers",
+    customer_name: str | None = None,
+    customer_email: str | None = None,
 ) -> None:
     """
     Associate a conversation with its authenticated owner and target company.
@@ -12,10 +14,10 @@ def register_conversation(
         connection.execute(
             """
             INSERT INTO public.conversation_ownership
-                (conversation_id, user_id, company_id)
-            VALUES (%s, %s, %s)
+                (conversation_id, user_id, company_id, customer_name, customer_email)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (conversation_id, user_id, company_id),
+            (conversation_id, user_id, company_id, customer_name, customer_email),
         )
 
 

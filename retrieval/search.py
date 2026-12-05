@@ -25,7 +25,12 @@ VECTOR_K = 50
 TOP_K = 10
 
 
-def create_search_client():
+def _escape_odata_string(value: str) -> str:
+    """Escape single quotes for Azure AI Search OData string literals."""
+    return value.replace("'", "''")
+
+
+def create_search_client(index_name: str | None = None):
 
     required_variables = {
         "AZURE_SEARCH_ENDPOINT": AZURE_SEARCH_ENDPOINT,
@@ -43,7 +48,7 @@ def create_search_client():
 
     return SearchClient(
         endpoint=AZURE_SEARCH_ENDPOINT,
-        index_name=INDEX_NAME,
+        index_name=index_name or INDEX_NAME,
         credential=AzureKeyCredential(AZURE_SEARCH_ADMIN_KEY),
     )
 
@@ -116,7 +121,7 @@ def vector_search(
 
     search_filter = "is_active eq true"
     if company_id:
-        search_filter += f" and company_id eq '{company_id}'"
+        search_filter += f" and company_id eq '{_escape_odata_string(company_id)}'"
 
     results = search_client.search(
         search_text=None,
@@ -152,7 +157,7 @@ def hybrid_search(
 
     search_filter = "is_active eq true"
     if company_id:
-        search_filter += f" and company_id eq '{company_id}'"
+        search_filter += f" and company_id eq '{_escape_odata_string(company_id)}'"
 
     results = search_client.search(
         search_text=query,
@@ -182,7 +187,7 @@ def semantic_search(search_client, query, query_embedding, top_k=TOP_K, company_
 
     search_filter = "is_active eq true"
     if company_id:
-        search_filter += f" and company_id eq '{company_id}'"
+        search_filter += f" and company_id eq '{_escape_odata_string(company_id)}'"
 
     results = search_client.search(
         search_text=query,
@@ -274,8 +279,8 @@ EVALUATION_QUERIES = [
     "Can I cancel an order that has already been shipped?",
 ]
 
-def search_docs(query, company_id: str | None = None):
-    search_client = create_search_client()
+def search_docs(query, company_id: str | None = None, index_name: str | None = None):
+    search_client = create_search_client(index_name=index_name)
     embedding_client = create_embedding_client()
 
     query_embedding = embed_query(

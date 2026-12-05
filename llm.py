@@ -1,4 +1,5 @@
 import os
+import textwrap
 from dotenv import load_dotenv
 
 from langchain_openai import ChatOpenAI
@@ -22,7 +23,22 @@ project_client = AIProjectClient(
 
 openai_client = project_client.get_openai_client()
 
-def invoke_llm(prompt, image_path=None):
+def _default_support_instructions(company_name: str | None = None) -> str:
+    brand = company_name or "our company"
+    return (
+        f"You are a helpful assistant for customer support. You work for a company named {brand}. "
+        "You have access to the company's internal customer support documentation for grounded data. "
+        "You need to provide grounded and accurate responses to customer queries. "
+        "You should not hallucinate or make up any information. "
+        "If you don't know the answer, escalate the query to the support team for human intervention. "
+        "You should be polite and professional. If the user query looks irrelevant or spammy, "
+        "politely inform the user that your role is to provide support for the company's products and services "
+        "and you cannot assist with unrelated matters. Do not provide personal, legal, medical, or financial advice, "
+        "and do not provide information that is not grounded in the company's internal support documentation."
+    )
+
+
+def invoke_llm(prompt, image_path=None, instructions=None, company_name=None):
 
     content = [
         {
@@ -38,8 +54,8 @@ def invoke_llm(prompt, image_path=None):
         })
 
     response = openai_client.responses.create(
-        model="gpt-5-mini-1",
-        instructions="You are a helpful assistant for customer support. You work for a company named Crackers which is an e-commerce comapny that sells fire-crackers. You have the access of company's internal customer support doc for grounded data. You need to provide grounded and accurate responses to the customer queries. You should not hallucinate or make up any information. If you don't know the answer, you should escalate the query to techincal support team for human intervention. You should be polite and professional. If the user query looks irrelevant or spammy, you shoould politely inform the user to that your role here is to provide support for the company's products and services and you cannot assist with unrelated matters. You should not provide any personal opinions or advice. You should not provide any legal, medical, or financial advice. You should not provide any information that is not related to the company's products and services. You should not provide any information that is not grounded in the company's internal customer support doc. You should not provide any information that is not accurate or reliable. You should not provide any information that is not relevant to the user's query. You should not provide any information that is not helpful or useful to the user.",
+        model=os.getenv("LLM_MODEL", "gpt-5-mini-1"),
+        instructions=instructions or _default_support_instructions(company_name),
         input= [
             {
                 "role": "user",
@@ -50,7 +66,7 @@ def invoke_llm(prompt, image_path=None):
 
     return response.output_text
 
-def invoke_llm_streaming(prompt, stream_callback, image_path=None):
+def invoke_llm_streaming(prompt, stream_callback, image_path=None, instructions=None, company_name=None):
 
     content = [
         {
@@ -67,8 +83,8 @@ def invoke_llm_streaming(prompt, stream_callback, image_path=None):
         })
 
     stream = openai_client.responses.create(
-        model="gpt-5-mini-1",
-        instructions="You are a helpful assistant for customer support. You work for a company named Crackers which is an e-commerce comapny that sells fire-crackers. You have the access of company's internal customer support doc for grounded data. You need to provide grounded and accurate responses to the customer queries. You should not hallucinate or make up any information. If you don't know the answer, you should escalate the query to techincal support team for human intervention. You should be polite and professional. If the user query looks irrelevant or spammy, you shoould politely inform the user to that your role here is to provide support for the company's products and services and you cannot assist with unrelated matters. You should not provide any personal opinions or advice. You should not provide any legal, medical, or financial advice. You should not provide any information that is not related to the company's products and services. You should not provide any information that is not grounded in the company's internal customer support doc. You should not provide any information that is not accurate or reliable. You should not provide any information that is not relevant to the user's query. You should not provide any information that is not helpful or useful to the user.",
+        model=os.getenv("LLM_MODEL", "gpt-5-mini-1"),
+        instructions=instructions or _default_support_instructions(company_name),
         input=[
             {
                 "role": "user",
@@ -90,7 +106,15 @@ def invoke_llm_streaming(prompt, stream_callback, image_path=None):
     return "".join(response_text)
 
 
-def invoke_reasoner(prompt, image_path=None):
+def invoke_reasoner(prompt, image_path=None, instructions=None, company_name=None):
+    brand = company_name or "our company"
+    default_reasoner_instructions = (
+        f"You are a part of a multi-agent orchestration where your role is to analyze customer queries "
+        f"related to Billing or Technical Support issues for {brand}. Your task is to generate reasoning "
+        "based on the user query and context to determine issue severity, information gaps, resolution status, "
+        "and whether escalation to the billing or technical support team is required (True = yes, False = no). "
+        "Return valid JSON conforming to the output schema provided."
+    )
     content = [
             {
                 "type":"input_text",
@@ -105,8 +129,8 @@ def invoke_reasoner(prompt, image_path=None):
         })
 
     response = openai_client.responses.create(
-        model="gpt-5-mini-1",
-        instructions="You are a part of a multi agent orchestration where your role is to act and react with the customer query related to the Billing or technical issues. Your task is to generated reasoning based on the user query to add value to the customer support system. You work for Crackers an e-commerce company and your task is to calculate the coverage and understanding of the user query at such extent that no extra information is needed from the user. You need to look whether the issue needs to be escalated to the billing team or technical support team or need more information from the user to fill up the gaps for complete understanding, where True means yes and False means no. You will be provided with the context gathered till now and your task is to generate the output in JSON as per the output schema provided.",
+        model=os.getenv("LLM_MODEL", "gpt-5-mini-1"),
+        instructions=instructions or default_reasoner_instructions,
         input=[
             {
                 "role": "user",
@@ -117,18 +141,18 @@ def invoke_reasoner(prompt, image_path=None):
 
     return response.output_text
 
-def invoke_structured_llm(prompt, output_model, instructions=None):
+def invoke_structured_llm(prompt, output_model, instructions=None, company_name=None):
 
+    brand = company_name or "our company"
     if instructions is None:
         instructions = (
-            "You are an evidence assessment component "
-            "for Crackers customer support. "
+            f"You are an evidence assessment component for {brand} customer support. "
             "Follow the provided assessment instructions strictly. "
             "Return only the structured output matching the supplied schema."
         )
 
     response = openai_client.responses.parse(
-        model="gpt-5-mini-1",
+        model=os.getenv("LLM_MODEL", "gpt-5-mini-1"),
         instructions=instructions,
 
         input=[
@@ -155,75 +179,83 @@ def invoke_structured_llm(prompt, output_model, instructions=None):
 
     return result
 
-def image_analyser(encoded_image):
-    prompt = """
-        You are an Image Analysis component in a multi-agent customer support system.
+IMAGE_ANALYSER_BASE_PROMPT = textwrap.dedent("""
+    You are an Image Analysis component in a multi-agent customer support system.
 
-        Your responsibility is to inspect the customer's screenshot and extract
-        accurate, relevant visual information that helps other agents understand
-        the reported issue.
+    Your responsibility is to inspect the customer's screenshot and extract
+    accurate, relevant visual information that helps other agents understand
+    the reported issue.
 
-        Analyze the screenshot and produce a structured, detailed description.
+    Analyze the screenshot and produce a structured, detailed description.
 
-        Follow these rules strictly:
+    Follow these rules strictly:
 
-        1. OBSERVED INFORMATION
-        - Describe the visible page, application, website, or interface.
-        - Extract visible error messages, error codes, notifications, and labels.
-        - Identify relevant form fields, buttons, controls, and their visible states.
-        - Identify visible browser, device, or operating system information,
-            but only when it can reasonably be determined from the screenshot.
-        - Extract visible URLs, timestamps, and identifiers when relevant.
-        - Mention whether sensitive fields are visible, masked, or obscured.
-            Never attempt to infer masked passwords, OTPs, or other secrets.
+    1. OBSERVED INFORMATION
+    - Describe the visible page, application, website, or interface.
+    - Extract visible error messages, error codes, notifications, and labels.
+    - Identify relevant form fields, buttons, controls, and their visible states.
+    - Identify visible browser, device, or operating system information,
+        but only when it can reasonably be determined from the screenshot.
+    - Extract visible URLs, timestamps, and identifiers when relevant.
+    - Mention whether sensitive fields are visible, masked, or obscured.
+        Never attempt to infer masked passwords, OTPs, or other secrets.
 
-        2. TECHNICAL INTERPRETATION
-        - Explain what the visible information indicates about the reported issue.
-        - Distinguish explicit error messages from general or ambiguous errors.
-        - Identify relevant visual clues that may help narrow down the issue.
-        - Do not claim that a particular technical failure or root cause has
-            occurred unless the screenshot explicitly establishes it.
+    2. TECHNICAL INTERPRETATION
+    - Explain what the visible information indicates about the reported issue.
+    - Distinguish explicit error messages from general or ambiguous errors.
+    - Identify relevant visual clues that may help narrow down the issue.
+    - Do not claim that a particular technical failure or root cause has
+        occurred unless the screenshot explicitly establishes it.
 
-        3. INFORMATION LIMITATIONS
-        - Clearly identify important details that cannot be determined
-            from the screenshot.
-        - Do not infer backend state, account status, authentication results,
-            server responses, network conditions, or system incidents.
-        - Do not assume that a visible action was successfully completed.
-        - Do not invent missing information.
-
-        4. SCOPE RESTRICTIONS
-        - Do not recommend troubleshooting steps.
-        - Do not prescribe backend investigations or technical remediation.
-        - Do not generate escalation decisions or support-ticket instructions.
-        - Do not make company-policy decisions.
-        - Do not repeat information that is not useful to understanding
-            the customer's issue.
-
-        5. OUTPUT QUALITY
-        - Be precise, objective, and easy for other agents to interpret.
-        - Separate directly observed facts from technical interpretations.
-        - Include all relevant details without unnecessary speculation.
-        - If something is unclear or unreadable, explicitly state that.
-
-        Use the following output structure:
-
-        SCREENSHOT DESCRIPTION:
-        Describe the relevant visible interface and its elements.
-
-        OBSERVED DETAILS:
-        List the important visual facts, error messages, fields, controls,
-        identifiers, and environment information.
-
-        TECHNICAL INTERPRETATION:
-        Explain what these observations indicate and what they do not establish.
-
-        INFORMATION NOT AVAILABLE:
-        List relevant diagnostic information that cannot be determined
+    3. INFORMATION LIMITATIONS
+    - Clearly identify important details that cannot be determined
         from the screenshot.
-    """
+    - Do not infer backend state, account status, authentication results,
+        server responses, network conditions, or system incidents.
+    - Do not assume that a visible action was successfully completed.
+    - Do not invent missing information.
 
-    response = invoke_llm(prompt, encoded_image)
+    4. SCOPE RESTRICTIONS
+    - Do not recommend troubleshooting steps.
+    - Do not prescribe backend investigations or technical remediation.
+    - Do not generate escalation decisions or support-ticket instructions.
+    - Do not make company-policy decisions.
+    - Do not repeat information that is not useful to understanding
+        the customer's issue.
+
+    5. OUTPUT QUALITY
+    - Be precise, objective, and easy for other agents to interpret.
+    - Separate directly observed facts from technical interpretations.
+    - Include all relevant details without unnecessary speculation.
+    - If something is unclear or unreadable, explicitly state that.
+
+    Use the following output structure:
+
+    SCREENSHOT DESCRIPTION:
+    Describe the relevant visible interface and its elements.
+
+    OBSERVED DETAILS:
+    List the important visual facts, error messages, fields, controls,
+    identifiers, and environment information.
+
+    TECHNICAL INTERPRETATION:
+    Explain what these observations indicate and what they do not establish.
+
+    INFORMATION NOT AVAILABLE:
+    List relevant diagnostic information that cannot be determined
+    from the screenshot.
+""").strip()
+
+
+def image_analyser(encoded_image, company_name=None, custom_prompt=None):
+    guidance_prefix = (
+        f"Company-Specific Visual Guidance:\n{custom_prompt.strip()}\n\n"
+        if isinstance(custom_prompt, str) and custom_prompt.strip()
+        else ""
+    )
+    prompt = guidance_prefix + IMAGE_ANALYSER_BASE_PROMPT
+
+    response = invoke_llm(prompt, encoded_image, company_name=company_name)
     return response
 
 

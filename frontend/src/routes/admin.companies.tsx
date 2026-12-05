@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useAdminSession } from "@/lib/admin-auth";
 import { useCompany } from "@/lib/company-context";
 import type { Company } from "@/lib/mock-data";
 
@@ -38,7 +39,12 @@ export const Route = createFileRoute("/admin/companies")({
 });
 
 function CompaniesPortal() {
+  const { session } = useAdminSession();
   const { companies, active, setActiveId, registerCompany } = useCompany();
+  const isSuperadmin = session?.admin.role === "superadmin" && session?.admin.company_id === "*";
+  const visibleCompanies = isSuperadmin
+    ? companies
+    : companies.filter((c) => c.id === session?.admin.company_id);
   const navigate = useNavigate();
   const [showAdd, setShowAdd] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -107,14 +113,16 @@ function CompaniesPortal() {
   return (
     <>
       <PageHeader eyebrow="Tenant Management" title="Company Portals">
-        <Button
-          onClick={() => setShowAdd(!showAdd)}
-          variant={showAdd ? "outline" : "default"}
-          className="gap-1.5"
-        >
-          <Plus className="h-4 w-4" />
-          {showAdd ? "Close Form" : "Register Company"}
-        </Button>
+        {isSuperadmin && (
+          <Button
+            onClick={() => setShowAdd(!showAdd)}
+            variant={showAdd ? "outline" : "default"}
+            className="gap-1.5"
+          >
+            <Plus className="h-4 w-4" />
+            {showAdd ? "Close Form" : "Register Company"}
+          </Button>
+        )}
       </PageHeader>
 
       <p className="-mt-4 mb-8 max-w-2xl text-sm text-muted-foreground">
@@ -212,7 +220,7 @@ function CompaniesPortal() {
 
       {/* Grid of Company Portals */}
       <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-2">
-        {companies.map((c) => {
+        {visibleCompanies.map((c) => {
           const isActive = c.id === active.id;
           return (
             <div

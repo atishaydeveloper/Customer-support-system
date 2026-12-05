@@ -401,9 +401,9 @@ def retrieve_evidence(
     )
 
 
-def main(query: str, company_id: str | None = None) -> EvidenceSheet:
+def main(query: str, company_id: str | None = None, index_name: str | None = None) -> EvidenceSheet:
 
-    search_client = create_search_client()
+    search_client = create_search_client(index_name=index_name)
     embedding_client = create_embedding_client()
 
     evidence_sheet = retrieve_evidence(

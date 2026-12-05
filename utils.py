@@ -45,6 +45,7 @@ def load_prompt(prompt_name: str, **kwargs) -> str:
     with open(prompt_path, "r", encoding="utf-8") as file:
         prompt_template = file.read()
 
+    kwargs.setdefault("company_name", "Crackers")
     return prompt_template.format(**kwargs)
 
 

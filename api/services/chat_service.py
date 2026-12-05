@@ -44,6 +44,13 @@ from customer_support.api.services.precontext_service import (
     precontext,
     save_precontext,
     get_conversation_precontext,
+    get_customer_history_precontext,
+)
+from customer_support.api.services.prompt_service import (
+    get_rendered_company_prompts,
+)
+from customer_support.api.services.diagnostics_service import (
+    save_request_diagnostics,
 )
 from customer_support.api.services.message_service import (
     save_messages,
@@ -185,7 +192,7 @@ def api_wait_for_customer(state: dict) -> dict:
             ),
         })
 
-    return {
+    updates = {
         "messages": [customer_message],
         "customer_input": _build_customer_input(
             query,
@@ -193,12 +200,21 @@ def api_wait_for_customer(state: dict) -> dict:
         ),
         "context": state.get("context", []) + context_updates,
     }
+    if "company_id" in customer_input and customer_input["company_id"]:
+        updates["company_id"] = customer_input["company_id"]
+    if "company_info" in customer_input and customer_input["company_info"] is not None:
+        updates["company_info"] = customer_input["company_info"]
+    if "company_prompts" in customer_input and customer_input["company_prompts"] is not None:
+        updates["company_prompts"] = customer_input["company_prompts"]
+
+    return updates
 
 
 def _get_config(
     thread_id: str,
     conversation_id: str | None = None,
     user_id: str | None = None,
+    company_id: str | None = None,
     tags: list[str] | None = None,
 ) -> dict:
     metadata: dict[str, Any] = {
@@ -208,8 +224,12 @@ def _get_config(
         metadata["conversation_id"] = conversation_id
     if user_id:
         metadata["user_id"] = user_id
+    if company_id:
+        metadata["company_id"] = company_id
 
     run_tags = ["relay", "customer_support"]
+    if company_id:
+        run_tags.append(f"company:{company_id}")
     if tags:
         run_tags.extend(tags)
 
@@ -322,6 +342,105 @@ def _save_conversation_metadata(
         last_message_preview=preview,
     )
 
+def _load_tenant_context(
+    pool,
+    company_id: str,
+) -> tuple[dict | None, dict[str, str]]:
+    """
+    Load company profile and rendered company-specific prompts from PostgreSQL.
+    """
+    if not pool or not hasattr(pool, "connection"):
+        return None, {}
+    company_info = get_company(pool, company_id)
+    if not isinstance(company_info, dict):
+        company_info = None
+    company_prompts = get_rendered_company_prompts(pool, company_id, company_info)
+    return company_info, company_prompts
+
+
+def _build_precontext_entries(
+    pool,
+    *,
+    user_id: str,
+    company_id: str,
+    conversation_id: str | None = None,
+) -> list[dict]:
+    """
+    Build initial context entries from:
+    1. Completed/escalated requests earlier in the same conversation (if any).
+    2. Completed/escalated requests from prior conversations for this user & company.
+    """
+    entries: list[dict] = []
+
+    if conversation_id:
+        precontexts = get_conversation_precontext(
+            pool, conversation_id, limit=3
+        )
+        if precontexts:
+            summaries = "\n\n".join(
+                f"Previous Request ({p.get('intent', 'General')}):\n"
+                f"Query: {p.get('original_query', {}).get('text', '')}\n"
+                f"Summary: {p.get('summary', '')}"
+                for p in precontexts
+            )
+            entries.append({
+                "agent": "precontext",
+                "type": "conversation_history",
+                "message": (
+                    "Historical context from completed requests in this conversation:\n"
+                    + summaries
+                ),
+            })
+
+    prior_history = get_customer_history_precontext(
+        pool,
+        user_id=user_id,
+        company_id=company_id,
+        exclude_conversation_id=conversation_id,
+        limit=3,
+    )
+    if prior_history:
+        history_lines = "\n\n".join(
+            f"Past Ticket ({h.get('intent', 'General')} | Status: {h.get('conversation_status', 'completed')}):\n"
+            f"Query: {(h.get('original_query') or {}).get('text', '')}\n"
+            f"Summary: {h.get('summary', '')}"
+            for h in prior_history
+        )
+        entries.append({
+            "agent": "customer_history",
+            "type": "cross_conversation_history",
+            "message": (
+                "Historical context from this customer's prior conversations:\n"
+                + history_lines
+            ),
+        })
+
+    return entries
+
+
+def _save_request_diagnostics_safe(
+    pool,
+    *,
+    conversation_id: str,
+    request_id: str,
+    company_id: str,
+    state: dict,
+) -> None:
+    """
+    Persist structured LangGraph diagnostics without failing the request on DB error.
+    """
+    try:
+        save_request_diagnostics(
+            pool=pool,
+            conversation_id=conversation_id,
+            request_id=request_id,
+            company_id=company_id,
+            state=state,
+        )
+    except Exception as exc:
+        logger.warning("Diagnostics persistence failed for request %s: %s", request_id, exc)
+
+
 def _save_request_precontext(
     pool,
     user_id: str,
@@ -388,12 +507,15 @@ def start_conversation(
 
     company_id = getattr(request, "company_id", None) or "crackers"
     conversation_id = str(uuid4())
+    company_info, company_prompts = _load_tenant_context(pool, company_id)
 
     register_conversation(
         pool=pool,
         conversation_id=conversation_id,
         user_id=user_id,
         company_id=company_id,
+        customer_name=name,
+        customer_email=email,
     )
 
     image_result = None
@@ -404,6 +526,8 @@ def start_conversation(
             content_type=image_content_type,
             user_id=user_id,
             conversation_id=conversation_id,
+            company_name=(company_info or {}).get("name"),
+            custom_prompt=company_prompts.get("image"),
         )
 
     storage_path = (
@@ -423,7 +547,12 @@ def start_conversation(
         } if storage_path else {},
     )
 
-    context = []
+    context = _build_precontext_entries(
+        pool,
+        user_id=user_id,
+        company_id=company_id,
+        conversation_id=None,
+    )
 
     if query:
         context.append({
@@ -460,7 +589,8 @@ def start_conversation(
         "asked_questions": [],
         "customer_effort": "moderate",
         "company_id": company_id,
-        "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
+        "company_info": company_info,
+        "company_prompts": company_prompts,
     }
 
     request_id = create_request(
@@ -474,7 +604,12 @@ def start_conversation(
     try:
         result = api_graph.invoke(
             initial_state,
-            config=_get_config(request_id),
+            config=_get_config(
+                request_id,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                company_id=company_id,
+            ),
         )
     except Exception:
         update_request(
@@ -503,6 +638,14 @@ def start_conversation(
             request_id=request_id,
             status=response.status,
             intent=result.get("intent"),
+        )
+
+        _save_request_diagnostics_safe(
+            pool=pool,
+            conversation_id=conversation_id,
+            request_id=request_id,
+            company_id=company_id,
+            state=result,
         )
 
         _save_request_precontext(
@@ -567,12 +710,15 @@ def stream_start_conversation(
 
     company_id = getattr(request, "company_id", None) or "crackers"
     conversation_id = str(uuid4())
+    company_info, company_prompts = _load_tenant_context(pool, company_id)
 
     register_conversation(
         pool=pool,
         conversation_id=conversation_id,
         user_id=user_id,
         company_id=company_id,
+        customer_name=name,
+        customer_email=email,
     )
 
     image_result = None
@@ -583,6 +729,8 @@ def stream_start_conversation(
             content_type=image_content_type,
             user_id=user_id,
             conversation_id=conversation_id,
+            company_name=(company_info or {}).get("name"),
+            custom_prompt=company_prompts.get("image"),
         )
 
     storage_path = (
@@ -602,7 +750,12 @@ def stream_start_conversation(
         } if storage_path else {},
     )
 
-    context = []
+    context = _build_precontext_entries(
+        pool,
+        user_id=user_id,
+        company_id=company_id,
+        conversation_id=None,
+    )
 
     if query:
         context.append({
@@ -639,7 +792,8 @@ def stream_start_conversation(
         "asked_questions": [],
         "customer_effort": "moderate",
         "company_id": company_id,
-        "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
+        "company_info": company_info,
+        "company_prompts": company_prompts,
     }
 
     request_id = create_request(
@@ -650,7 +804,12 @@ def stream_start_conversation(
         company_id=company_id,
     )
 
-    config = _get_config(request_id)
+    config = _get_config(
+        request_id,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        company_id=company_id,
+    )
 
     def event_generator():
 
@@ -725,6 +884,14 @@ def stream_start_conversation(
                     intent=result.get("intent"),
                 )
 
+                _save_request_diagnostics_safe(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    request_id=request_id,
+                    company_id=company_id,
+                    state=result,
+                )
+
                 _save_request_precontext(
                     pool=pool,
                     user_id=user_id,
@@ -789,6 +956,13 @@ def stream_start_conversation(
                     ]
                     status = "awaiting_input" if interrupts else (snapshot.values.get("status") or "completed")
                     update_request(pool=pool, request_id=request_id, status=status)
+                    _save_request_diagnostics_safe(
+                        pool=pool,
+                        conversation_id=conversation_id,
+                        request_id=request_id,
+                        company_id=company_id,
+                        state=dict(snapshot.values),
+                    )
                     _save_conversation_metadata(
                         pool=pool,
                         conversation_id=conversation_id,
@@ -854,6 +1028,7 @@ def continue_conversation(
 
     meta = get_conversation_metadata(pool, conversation_id, resolved_user_id)
     company_id = (meta.get("company_id") if meta else None) or "crackers"
+    company_info, company_prompts = _load_tenant_context(pool, company_id)
 
     # 2. Prevent concurrent processing within the same conversation.
     reap_stale_processing_requests(pool, conversation_id)
@@ -892,6 +1067,8 @@ def continue_conversation(
             content_type=image_content_type,
             user_id=resolved_user_id,
             conversation_id=conversation_id,
+            company_name=(company_info or {}).get("name"),
+            custom_prompt=company_prompts.get("image"),
         )
 
     storage_path = (
@@ -954,25 +1131,12 @@ def continue_conversation(
 
     # Branch B: Start a new independent request within this conversation
     if routing.decision == RouterDecision.NEW_REQUEST:
-        precontexts = get_conversation_precontext(
-            pool, conversation_id, limit=3
+        context = _build_precontext_entries(
+            pool,
+            user_id=resolved_user_id,
+            company_id=company_id,
+            conversation_id=conversation_id,
         )
-        context = []
-        if precontexts:
-            summaries = "\n\n".join(
-                f"Previous Request ({p.get('intent', 'General')}):\n"
-                f"Query: {p.get('original_query', {}).get('text', '')}\n"
-                f"Summary: {p.get('summary', '')}"
-                for p in precontexts
-            )
-            context.append({
-                "agent": "precontext",
-                "type": "conversation_history",
-                "message": (
-                    "Historical context from completed requests in this conversation:\n"
-                    + summaries
-                ),
-            })
 
         customer_message = HumanMessage(
             content=query,
@@ -1016,7 +1180,8 @@ def continue_conversation(
             "asked_questions": [],
             "customer_effort": "moderate",
             "company_id": company_id,
-            "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
+            "company_info": company_info,
+            "company_prompts": company_prompts,
         }
 
         new_request_id = create_request(
@@ -1030,7 +1195,12 @@ def continue_conversation(
         try:
             result = api_graph.invoke(
                 initial_state,
-                config=_get_config(new_request_id),
+                config=_get_config(
+                    new_request_id,
+                    conversation_id=conversation_id,
+                    user_id=resolved_user_id,
+                    company_id=company_id,
+                ),
             )
         except Exception:
             update_request(
@@ -1061,6 +1231,14 @@ def continue_conversation(
                 intent=result.get("intent"),
             )
 
+            _save_request_diagnostics_safe(
+                pool=pool,
+                conversation_id=conversation_id,
+                request_id=new_request_id,
+                company_id=company_id,
+                state=result,
+            )
+
             _save_request_precontext(
                 pool=pool,
                 user_id=resolved_user_id,
@@ -1084,7 +1262,12 @@ def continue_conversation(
 
     # Branch C: Continue an existing pending request
     target_request_id = routing.target_request_id
-    config = _get_config(target_request_id)
+    config = _get_config(
+        target_request_id,
+        conversation_id=conversation_id,
+        user_id=resolved_user_id,
+        company_id=company_id,
+    )
 
     state = api_graph.get_state(config)
 
@@ -1110,6 +1293,9 @@ def continue_conversation(
 
     customer_input = {
         "message": query,
+        "company_id": company_id,
+        "company_info": company_info,
+        "company_prompts": company_prompts,
     }
 
     if image_result:
@@ -1155,6 +1341,14 @@ def continue_conversation(
             request_id=target_request_id,
             status=response.status,
             intent=result.get("intent"),
+        )
+
+        _save_request_diagnostics_safe(
+            pool=pool,
+            conversation_id=conversation_id,
+            request_id=target_request_id,
+            company_id=company_id,
+            state=result,
         )
 
         _save_request_precontext(
@@ -1206,6 +1400,7 @@ def stream_continue_conversation(
 
     meta = get_conversation_metadata(pool, conversation_id, resolved_user_id)
     company_id = (meta.get("company_id") if meta else None) or "crackers"
+    company_info, company_prompts = _load_tenant_context(pool, company_id)
 
     # 2. Prevent concurrent processing within the same conversation.
     reap_stale_processing_requests(pool, conversation_id)
@@ -1255,6 +1450,8 @@ def stream_continue_conversation(
             content_type=image_content_type,
             user_id=resolved_user_id,
             conversation_id=conversation_id,
+            company_name=(company_info or {}).get("name"),
+            custom_prompt=company_prompts.get("image"),
         )
 
     storage_path = (
@@ -1352,25 +1549,12 @@ def stream_continue_conversation(
 
             # Branch B: Stream a brand-new independent request
             if routing.decision == RouterDecision.NEW_REQUEST:
-                precontexts = get_conversation_precontext(
-                    pool, conversation_id, limit=3
+                context = _build_precontext_entries(
+                    pool,
+                    user_id=resolved_user_id,
+                    company_id=company_id,
+                    conversation_id=conversation_id,
                 )
-                context = []
-                if precontexts:
-                    summaries = "\n\n".join(
-                        f"Previous Request ({p.get('intent', 'General')}):\n"
-                        f"Query: {p.get('original_query', {}).get('text', '')}\n"
-                        f"Summary: {p.get('summary', '')}"
-                        for p in precontexts
-                    )
-                    context.append({
-                        "agent": "precontext",
-                        "type": "conversation_history",
-                        "message": (
-                            "Historical context from completed requests in this conversation:\n"
-                            + summaries
-                        ),
-                    })
 
                 customer_message = HumanMessage(
                     content=query,
@@ -1414,7 +1598,8 @@ def stream_continue_conversation(
                     "asked_questions": [],
                     "customer_effort": "moderate",
                     "company_id": company_id,
-                    "company_info": get_company(pool, company_id) if hasattr(pool, "connection") else None,
+                    "company_info": company_info,
+                    "company_prompts": company_prompts,
                 }
 
                 new_request_id = create_request(
@@ -1425,7 +1610,12 @@ def stream_continue_conversation(
                     company_id=company_id,
                 )
                 active_request_id = new_request_id
-                config = _get_config(new_request_id)
+                config = _get_config(
+                    new_request_id,
+                    conversation_id=conversation_id,
+                    user_id=resolved_user_id,
+                    company_id=company_id,
+                )
 
                 for chunk in api_graph.stream(
                     initial_state,
@@ -1484,6 +1674,14 @@ def stream_continue_conversation(
                         intent=result.get("intent"),
                     )
 
+                    _save_request_diagnostics_safe(
+                        pool=pool,
+                        conversation_id=conversation_id,
+                        request_id=new_request_id,
+                        company_id=company_id,
+                        state=result,
+                    )
+
                     _save_request_precontext(
                         pool=pool,
                         user_id=resolved_user_id,
@@ -1534,7 +1732,12 @@ def stream_continue_conversation(
             # Branch C: Stream resuming an existing pending request
             target_request_id = routing.target_request_id
             active_request_id = target_request_id
-            config = _get_config(target_request_id)
+            config = _get_config(
+                target_request_id,
+                conversation_id=conversation_id,
+                user_id=resolved_user_id,
+                company_id=company_id,
+            )
 
             state = api_graph.get_state(config)
             if not state.values:
@@ -1559,6 +1762,9 @@ def stream_continue_conversation(
 
             customer_input = {
                 "message": query,
+                "company_id": company_id,
+                "company_info": company_info,
+                "company_prompts": company_prompts,
             }
             if image_result:
                 customer_input["storage_path"] = image_result["storage_path"]
@@ -1623,6 +1829,14 @@ def stream_continue_conversation(
                     intent=result.get("intent"),
                 )
 
+                _save_request_diagnostics_safe(
+                    pool=pool,
+                    conversation_id=conversation_id,
+                    request_id=target_request_id,
+                    company_id=company_id,
+                    state=result,
+                )
+
                 _save_request_precontext(
                     pool=pool,
                     user_id=resolved_user_id,
@@ -1673,7 +1887,14 @@ def stream_continue_conversation(
             # Client disconnected from SSE stream. Finalize state so request is not left abandoned.
             if active_request_id:
                 try:
-                    snapshot = api_graph.get_state(_get_config(active_request_id))
+                    snapshot = api_graph.get_state(
+                        _get_config(
+                            active_request_id,
+                            conversation_id=conversation_id,
+                            user_id=resolved_user_id,
+                            company_id=company_id,
+                        )
+                    )
                     if snapshot and snapshot.values:
                         interrupts = [
                             interrupt
@@ -1682,6 +1903,13 @@ def stream_continue_conversation(
                         ]
                         status = "awaiting_input" if interrupts else (snapshot.values.get("status") or "completed")
                         update_request(pool=pool, request_id=active_request_id, status=status)
+                        _save_request_diagnostics_safe(
+                            pool=pool,
+                            conversation_id=conversation_id,
+                            request_id=active_request_id,
+                            company_id=company_id,
+                            state=dict(snapshot.values),
+                        )
                         _save_conversation_metadata(
                             pool=pool,
                             conversation_id=conversation_id,

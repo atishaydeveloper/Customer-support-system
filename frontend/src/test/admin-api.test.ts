@@ -4,6 +4,7 @@ import {
   normalizeDocument,
   normalizePrompt,
   fetchCompanies,
+  fetchAdminMe,
   fetchCompany,
   fetchCompanyMetrics,
   fetchCompanyConversations,
@@ -60,10 +61,12 @@ describe("Admin API Normalizers", () => {
       name: "Intent Classifier",
       role: "Classifies intent",
       template: "Classify {{company_name}}",
+      basePrompt: "Core backend prompt for intent",
     };
     const p = normalizePrompt(raw);
     expect(p.id).toBe("intent");
     expect(p.template).toBe("Classify {{company_name}}");
+    expect(p.basePrompt).toBe("Core backend prompt for intent");
   });
 });
 
@@ -78,12 +81,37 @@ describe("Admin API Endpoints (Mocked)", () => {
       { id: "crackers", name: "Crackers", domain: "crackers.shop", support_email: "support@crackers.shop" },
       { id: "northwind", name: "Northwind Outdoors", domain: "northwind.co", support_email: "help@northwind.co" },
     ];
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(mockData)));
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(mockData));
+    vi.stubGlobal("fetch", fetchMock);
 
     const companies = await fetchCompanies();
     expect(companies.length).toBe(2);
     expect(companies[0]?.id).toBe("crackers");
     expect(companies[0]?.supportEmail).toBe("support@crackers.shop");
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/api/companies"),
+      expect.anything()
+    );
+  });
+
+  it("fetches admin session status via /api/admin/me", async () => {
+    const mockMe = {
+      user_id: "u1",
+      email: "admin@example.com",
+      is_admin: true,
+      is_superadmin: true,
+      allowed_companies: [],
+    };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(mockMe));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const me = await fetchAdminMe();
+    expect(me.is_admin).toBe(true);
+    expect(me.is_superadmin).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/api/admin/me"),
+      expect.anything()
+    );
   });
 
   it("fetches company metrics with stats, volume and escalations", async () => {

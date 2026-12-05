@@ -38,7 +38,7 @@ class RequestRouterOutput(BaseModel):
 
 
 ROUTER_INSTRUCTIONS = (
-    "You are a conversation-level request router for Crackers customer support. "
+    "You are a conversation-level request router for customer support. "
     "Your responsibility is to decide whether an incoming customer message should "
     "resume an existing pending request, start an independent new request, or trigger "
     "a routing clarification. "

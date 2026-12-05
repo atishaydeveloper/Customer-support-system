@@ -173,6 +173,7 @@ export interface AgentPrompt {
   name: string;
   role: string;
   template: string;
+  basePrompt?: string;
 }
 
 export const agentPrompts: AgentPrompt[] = [

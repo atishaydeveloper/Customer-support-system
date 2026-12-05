@@ -10,6 +10,26 @@ except ImportError:
     def create_image_signed_url(path: str) -> str:
         return path
 
+try:
+    from customer_support.api.services.diagnostics_service import get_diagnostics_for_conversations
+except ImportError:
+    def get_diagnostics_for_conversations(pool, conversation_ids: list[str]) -> dict:
+        return {}
+
+
+def _map_severity_label(severity_val: int | str | None, *, escalated: bool = False) -> str:
+    if isinstance(severity_val, int):
+        if severity_val >= 5:
+            return "critical"
+        if severity_val == 4:
+            return "high"
+        if severity_val == 3:
+            return "medium"
+        return "low"
+    if isinstance(severity_val, str) and severity_val in ("low", "medium", "high", "critical"):
+        return severity_val
+    return "high" if escalated else "medium"
+
 def get_company_metrics(pool, company_id: str) -> dict:
     with pool.connection() as conn:
         # 1. Total conversations (7d and all time)
@@ -78,6 +98,7 @@ def get_company_metrics(pool, company_id: str) -> dict:
             SELECT 
                 co.conversation_id as id,
                 co.status,
+                co.customer_name,
                 co.created_at,
                 co.updated_at,
                 (
@@ -95,16 +116,21 @@ def get_company_metrics(pool, company_id: str) -> dict:
         """, (company_id,))
         escalated_rows = res_esc.fetchall() or []
 
+        esc_ids = [str(r["id"]) for r in escalated_rows if r.get("id")]
+        esc_diag = get_diagnostics_for_conversations(pool, esc_ids) if esc_ids else {}
+
         needs_team = []
         for r in escalated_rows:
+            cid = str(r["id"])
+            diag = esc_diag.get(cid) or {}
             query = r.get("first_user_query") or r.get("subject") or r.get("last_message_preview") or "Escalated case"
             first_line = query.split("\n")[0].strip()
             needs_team.append({
-                "id": str(r["id"]),
+                "id": cid,
                 "subject": first_line[:140],
-                "customer": "Customer",
+                "customer": r.get("customer_name") or "Customer",
                 "updated": _relative_time(r["updated_at"]),
-                "severity": "high",
+                "severity": _map_severity_label(diag.get("severity"), escalated=True),
             })
 
         # Calculate rates
@@ -128,6 +154,8 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
             SELECT 
                 co.conversation_id as id,
                 co.status,
+                co.customer_name,
+                co.customer_email,
                 co.last_message_preview,
                 co.created_at,
                 co.updated_at
@@ -141,6 +169,7 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
             return []
 
         conv_ids = [r["id"] for r in rows]
+        diag_by_conv = get_diagnostics_for_conversations(pool, [str(cid) for cid in conv_ids])
 
         # Fetch messages for all conversations in a single batch
         res_msgs = conn.execute("""
@@ -188,10 +217,11 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
         for r in rows:
             cid = str(r["id"])
             msgs = msgs_by_conv.get(cid, [])
-            intent = intent_by_conv.get(cid, "General Inquiry")
+            diag = diag_by_conv.get(cid) or {}
+            intent = diag.get("intent") or intent_by_conv.get(cid, "General Inquiry")
 
-            is_escalated = (r["status"] == "escalated")
-            is_resolved = (r["status"] == "completed")
+            is_escalated = (r["status"] == "escalated") or bool(diag.get("escalation"))
+            is_resolved = (r["status"] == "completed") or (diag.get("resolution_status") == "resolved")
 
             # The heading of each conversation MUST be the user's query, NOT the assistant's reply
             customer_queries = [
@@ -208,22 +238,49 @@ def get_company_conversations(pool, company_id: str, limit: int = 50, offset: in
             else:
                 subject = "New inquiry"
 
+            collected_raw = diag.get("collected_information")
+            if isinstance(collected_raw, dict):
+                collected_list = [f"{k}: {v}" for k, v in collected_raw.items()]
+            elif isinstance(collected_raw, list):
+                collected_list = [str(item) for item in collected_raw]
+            else:
+                collected_list = []
+
+            gaps_raw = diag.get("gaps")
+            gaps_list = [str(g) for g in gaps_raw] if isinstance(gaps_raw, list) else []
+
+            sat_raw = diag.get("customer_satisfaction")
+            if sat_raw == "satisfied":
+                satisfaction = "satisfied"
+            elif sat_raw == "dissatisfied":
+                satisfaction = "frustrated"
+            elif sat_raw == "unclear":
+                satisfaction = "neutral"
+            else:
+                satisfaction = "frustrated" if is_escalated else "satisfied"
+
+            action_val = diag.get("action") or ("escalate" if is_escalated else "proceed")
+            evidence_raw = diag.get("evidence")
+            evidence_list = evidence_raw if isinstance(evidence_raw, list) else []
+
             conversations.append({
                 "id": cid,
-                "customer": "Customer",
-                "email": "customer@example.com",
+                "customer": r.get("customer_name") or "Customer",
+                "email": r.get("customer_email") or "customer@example.com",
                 "subject": subject,
                 "intent": intent,
-                "severity": "high" if is_escalated else "medium",
-                "action": "escalate" if is_escalated else "proceed",
+                "severity": _map_severity_label(diag.get("severity"), escalated=is_escalated),
+                "action": action_val,
                 "resolution": "resolved" if is_resolved else "unresolved",
-                "satisfaction": "frustrated" if is_escalated else "satisfied",
+                "satisfaction": satisfaction,
                 "escalated": is_escalated,
                 "updated": _relative_time(r["updated_at"]),
                 "messages": msgs,
-                "collected": [],
-                "gaps": [],
-                "reasoning": "Processed via Relay multi-request agent workflow.",
+                "collected": collected_list,
+                "gaps": gaps_list,
+                "reasoning": diag.get("reasoning") or "Processed via Relay multi-request agent workflow.",
+                **({"searchQuery": diag["search_query"]} if diag.get("search_query") else {}),
+                **({"evidence": evidence_list} if evidence_list else {}),
             })
 
         return conversations

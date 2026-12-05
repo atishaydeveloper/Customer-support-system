@@ -108,7 +108,23 @@ async def parse_chat_request(http_request: Request, schema):
         }
 
         if "conversation_id" in form:
-            payload["conversation_id"] = form["conversation_id"]
+            conv_val = form["conversation_id"]
+            if not isinstance(conv_val, str):
+                raise HTTPException(
+                    status_code=422,
+                    detail="conversation_id must be a string.",
+                )
+            payload["conversation_id"] = conv_val
+
+        if "company_id" in form:
+            comp_val = form["company_id"]
+            if isinstance(comp_val, str) and comp_val.strip():
+                payload["company_id"] = comp_val.strip()
+
+        if "idempotency_key" in form:
+            idem_val = form["idempotency_key"]
+            if isinstance(idem_val, str) and idem_val.strip():
+                payload["idempotency_key"] = idem_val.strip()
 
         image_file = form.get("image")
 
